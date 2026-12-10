@@ -4,7 +4,7 @@
   "private": true,
   "main": "index.ts",
   "dependencies": {
-    "@auth/drizzle-adapter": "^1.7.4",
+    "@auth/drizzle-adapter": "^1.11.3",
     "drizzle-orm": "^0.45.2",
     "postgres": "^3.4.4"
   },
