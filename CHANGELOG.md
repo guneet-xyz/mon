@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/guneet-xyz/mon/compare/v0.11.0...v0.11.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **deps:** patch vulnerable npm dependencies ([#87](https://github.com/guneet-xyz/mon/issues/87)) ([cff6b02](https://github.com/guneet-xyz/mon/commit/cff6b022ba12b77f58257d40ce8cf9b70f313a40))
+
 ## [0.11.0](https://github.com/guneet-xyz/mon/compare/v0.10.1...v0.11.0) (2026-11-21)
 
 
