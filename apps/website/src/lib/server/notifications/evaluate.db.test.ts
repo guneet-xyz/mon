@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test"
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test"
 
 import { ConfigSchema } from "@mon/config/schema"
 import { eq } from "@mon/db/drizzle"
@@ -209,5 +217,56 @@ describe("evaluateNotifications", () => {
     // Not retried on the next pass: the alert is sent once per episode.
     ntfy.setScenario({ kind: "ok" })
     expect(await run()).toEqual([])
+  })
+
+  it("uses one query per monitor and evaluates monitors concurrently in deterministic order", async () => {
+    // Recover web first so both web and router can transition cleanly.
+    await ping("web")
+    await ping("router")
+    await run()
+
+    // Steady-state pass with warnings enabled: 1 notification_state read +
+    // 1 unified query per active monitor (web, router, box, blog = 4).
+    const spy = spyOn(testDb.db.$client, "unsafe")
+    try {
+      expect(await run()).toEqual([])
+      expect(spy.mock.calls.length).toBe(5)
+    } finally {
+      spy.mockRestore()
+    }
+
+    // With warnings disabled: still 1 notification_state read + 1 query per monitor.
+    const noWarnings = ConfigSchema.parse({
+      ...config,
+      notifications: { ...config.notifications, warnings: false },
+    })
+    const spyNoWarn = spyOn(testDb.db.$client, "unsafe")
+    try {
+      expect(
+        await evaluate({
+          config: noWarnings,
+          channels,
+          delivery: { baseDelayMs: 1, attempts: 1 },
+          concurrency: 2,
+        }),
+      ).toEqual([])
+      expect(spyNoWarn.mock.calls.length).toBe(5)
+    } finally {
+      spyNoWarn.mockRestore()
+    }
+
+    // Multiple monitors failing at once emit events in deterministic config order.
+    await ping("web", "timeout")
+    await ping("router", "refused")
+    const events = await evaluate({
+      config,
+      channels,
+      delivery: { baseDelayMs: 1, attempts: 1 },
+      concurrency: 2,
+    })
+    expect(events.map((event) => [event.kind, event.monitor.key])).toEqual([
+      ["down", "web"],
+      ["down", "router"],
+    ])
   })
 })

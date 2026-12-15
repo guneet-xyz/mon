@@ -1,15 +1,18 @@
 import type { MonitorTile } from "@mon/config/schema"
-import { and, asc, desc, eq, gte, isNotNull } from "@mon/db/drizzle"
+import { and, asc, desc, eq, gte, isNotNull, sql } from "@mon/db/drizzle"
 import {
   containerPings,
+  githubCheckRun,
+  githubPings,
   hostPings,
   systemPings,
   websitePings,
 } from "@mon/db/schema"
 
-import { getLatestRuns } from "@/lib/server/actions/github/latest-runs"
 import { db } from "@/lib/server/db"
 import { diskLabel } from "@/lib/tile-state"
+
+import type { LatestCheck } from "./status"
 
 export const CERT_WARNING_DAYS = 14
 export const USAGE_WARNING_PERCENT = 90
@@ -61,14 +64,19 @@ export type MonitorDetails =
       }>
     }
 
-// What the latest check recorded. Fields stay null until an agent from
-// v0.8.0 or later has checked the monitor.
-export async function getMonitorDetails(
+export type LatestCheckAndDetails = {
+  lastCheck: LatestCheck | null
+  details: MonitorDetails
+}
+
+// Fetches the latest ping row once per monitor and derives both check metadata
+// (timestamp, error) and display details from that single read.
+export async function getLatestCheckAndDetails(
   type: MonitorTile["type"],
   key: string,
   now = new Date(),
   expected: { disks?: string[] } = {},
-): Promise<MonitorDetails> {
+): Promise<LatestCheckAndDetails> {
   if (type === "agent") {
     const [row] = await db
       .select()
@@ -83,26 +91,36 @@ export async function getMonitorDetails(
     }))
     const reported = new Set(disks.map((disk) => disk.name))
     return {
-      type,
-      cpu: row?.cpuPercent ?? null,
-      memory: row?.memoryBytes ?? null,
-      memoryTotal: row?.memoryTotalBytes ?? null,
-      uptimeSeconds: row?.uptimeSeconds ?? null,
-      disks,
-      missingDisks: row
-        ? (expected.disks ?? []).filter((name) => !reported.has(name))
-        : [],
+      lastCheck: row ? { timestamp: row.timestamp, error: row.error } : null,
+      details: {
+        type,
+        cpu: row?.cpuPercent ?? null,
+        memory: row?.memoryBytes ?? null,
+        memoryTotal: row?.memoryTotalBytes ?? null,
+        uptimeSeconds: row?.uptimeSeconds ?? null,
+        disks,
+        missingDisks: row
+          ? (expected.disks ?? []).filter((name) => !reported.has(name))
+          : [],
+      },
     }
   }
 
   if (type === "host") {
     const [row] = await db
-      .select({ latency: hostPings.latency })
+      .select({
+        timestamp: hostPings.timestamp,
+        error: hostPings.error,
+        latency: hostPings.latency,
+      })
       .from(hostPings)
       .where(eq(hostPings.key, key))
       .orderBy(desc(hostPings.timestamp))
       .limit(1)
-    return { type, latency: row?.latency ?? null }
+    return {
+      lastCheck: row ? { timestamp: row.timestamp, error: row.error } : null,
+      details: { type, latency: row?.latency ?? null },
+    }
   }
 
   if (type === "website") {
@@ -113,65 +131,161 @@ export async function getMonitorDetails(
       .orderBy(desc(websitePings.timestamp))
       .limit(1)
     return {
-      type,
-      latency: row?.latency ?? null,
-      statusCode: row?.statusCode ?? null,
-      redirectLocation: row?.redirectLocation ?? null,
-      certExpiresAt: row?.certExpiresAt ?? null,
+      lastCheck: row ? { timestamp: row.timestamp, error: row.error } : null,
+      details: {
+        type,
+        latency: row?.latency ?? null,
+        statusCode: row?.statusCode ?? null,
+        redirectLocation: row?.redirectLocation ?? null,
+        certExpiresAt: row?.certExpiresAt ?? null,
+      },
     }
   }
 
   if (type === "container") {
-    const [row] = await db
-      .select()
-      .from(containerPings)
-      .where(eq(containerPings.key, key))
-      .orderBy(desc(containerPings.timestamp))
-      .limit(1)
-    const [oldest] = await db
-      .select({ restartCount: containerPings.restartCount })
-      .from(containerPings)
-      .where(
-        and(
-          eq(containerPings.key, key),
-          isNotNull(containerPings.restartCount),
-          gte(containerPings.timestamp, new Date(now.getTime() - DAY_MS)),
-        ),
-      )
-      .orderBy(asc(containerPings.timestamp))
-      .limit(1)
+    const [[row], [oldest]] = await Promise.all([
+      db
+        .select()
+        .from(containerPings)
+        .where(eq(containerPings.key, key))
+        .orderBy(desc(containerPings.timestamp))
+        .limit(1),
+      db
+        .select({ restartCount: containerPings.restartCount })
+        .from(containerPings)
+        .where(
+          and(
+            eq(containerPings.key, key),
+            isNotNull(containerPings.restartCount),
+            gte(containerPings.timestamp, new Date(now.getTime() - DAY_MS)),
+          ),
+        )
+        .orderBy(asc(containerPings.timestamp))
+        .limit(1),
+    ])
     const latest = row?.restartCount ?? null
     const first = oldest?.restartCount ?? null
     return {
-      type,
-      state: row?.state ?? null,
-      health: row?.health ?? null,
-      restartCount: latest,
-      // A recreated container starts counting from 0 again.
-      restarts24h:
-        latest !== null && first !== null && latest >= first
-          ? latest - first
-          : null,
-      startedAt: row?.startedAt ?? null,
-      exitCode: row?.exitCode ?? null,
-      oomKilled: row?.oomKilled ?? null,
-      image: row?.image ?? null,
-      imageVersion: row?.imageVersion ?? null,
-      cpu: row?.cpuPercent ?? null,
-      memory: row?.memoryBytes ?? null,
-      memoryLimit: row?.memoryLimitBytes ?? null,
+      lastCheck: row ? { timestamp: row.timestamp, error: row.error } : null,
+      details: {
+        type,
+        state: row?.state ?? null,
+        health: row?.health ?? null,
+        restartCount: latest,
+        // A recreated container starts counting from 0 again.
+        restarts24h:
+          latest !== null && first !== null && latest >= first
+            ? latest - first
+            : null,
+        startedAt: row?.startedAt ?? null,
+        exitCode: row?.exitCode ?? null,
+        oomKilled: row?.oomKilled ?? null,
+        image: row?.image ?? null,
+        imageVersion: row?.imageVersion ?? null,
+        cpu: row?.cpuPercent ?? null,
+        memory: row?.memoryBytes ?? null,
+        memoryLimit: row?.memoryLimitBytes ?? null,
+      },
     }
   }
 
-  const runs = await getLatestRuns(key)
+  // GitHub: fetch the latest ping and its commit's latest check run per name
+  // in a single query. When the latest ping is an error (commit_hash IS NULL),
+  // the LEFT JOIN still returns that ping with no check runs.
+  const latestPing = db.$with("latest_ping").as(
+    db
+      .select({
+        timestamp: githubPings.timestamp,
+        error: githubPings.error,
+        commitHash: githubPings.commitHash,
+      })
+      .from(githubPings)
+      .where(eq(githubPings.key, key))
+      .orderBy(desc(githubPings.timestamp))
+      .limit(1),
+  )
+
+  const latestByName = db.$with("latest_by_name").as(
+    db
+      .select({
+        name: githubCheckRun.name,
+        commitHash: latestPing.commitHash,
+        latestTimestamp: sql<Date>`max(${githubPings.timestamp})`.as(
+          "latest_timestamp",
+        ),
+      })
+      .from(githubPings)
+      .innerJoin(latestPing, eq(githubPings.commitHash, latestPing.commitHash))
+      .innerJoin(githubCheckRun, eq(githubCheckRun.id, githubPings.checkRunId))
+      .where(eq(githubPings.key, key))
+      .groupBy(githubCheckRun.name, latestPing.commitHash),
+  )
+
+  const latestRuns = db.$with("latest_runs").as(
+    db
+      .selectDistinct({
+        id: githubCheckRun.id,
+        name: githubCheckRun.name,
+        status: githubCheckRun.status,
+        conclusion: githubCheckRun.conclusion,
+      })
+      .from(githubPings)
+      .innerJoin(githubCheckRun, eq(githubCheckRun.id, githubPings.checkRunId))
+      .innerJoin(
+        latestByName,
+        and(
+          eq(githubCheckRun.name, latestByName.name),
+          eq(githubPings.commitHash, latestByName.commitHash),
+          eq(githubPings.timestamp, latestByName.latestTimestamp),
+        ),
+      )
+      .where(eq(githubPings.key, key)),
+  )
+
+  const rows = await db
+    .with(latestPing, latestByName, latestRuns)
+    .select({
+      timestamp: latestPing.timestamp,
+      error: latestPing.error,
+      name: latestRuns.name,
+      status: latestRuns.status,
+      conclusion: latestRuns.conclusion,
+    })
+    .from(latestPing)
+    .leftJoin(latestRuns, sql`true`)
+    .orderBy(asc(latestRuns.name), asc(latestRuns.id))
+
+  const first = rows[0]
   return {
-    type,
-    checks: (runs ?? []).map((run) => ({
-      name: run.name,
-      status: run.status,
-      conclusion: run.conclusion,
-    })),
+    lastCheck: first
+      ? { timestamp: new Date(first.timestamp), error: first.error }
+      : null,
+    details: {
+      type,
+      checks: rows.flatMap((row) =>
+        row.name !== null && row.status !== null
+          ? [
+              {
+                name: row.name,
+                status: row.status,
+                conclusion: row.conclusion,
+              },
+            ]
+          : [],
+      ),
+    },
   }
+}
+
+// What the latest check recorded. Fields stay null until an agent from
+// v0.8.0 or later has checked the monitor.
+export async function getMonitorDetails(
+  type: MonitorTile["type"],
+  key: string,
+  now = new Date(),
+  expected: { disks?: string[] } = {},
+): Promise<MonitorDetails> {
+  return (await getLatestCheckAndDetails(type, key, now, expected)).details
 }
 
 // Problems worth flagging on a tile even while the monitor is up.

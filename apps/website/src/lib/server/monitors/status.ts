@@ -1,5 +1,13 @@
 export type MonitorStatus = "online" | "offline" | "unknown"
 
+export type LatestCheck = { timestamp: Date; error: string | null }
+
+export type Incident = {
+  start: Date
+  end: Date
+  error: string
+}
+
 // Agents check each monitor every interval_seconds (a minute by default). A
 // monitor with no ping for 3 minutes, or 3 intervals if that is longer, is
 // shown as unknown rather than keeping its last status.

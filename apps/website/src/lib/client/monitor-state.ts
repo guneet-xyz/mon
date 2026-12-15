@@ -66,3 +66,16 @@ export function monitorState(
 
   return { tone, message: tileValue(details) }
 }
+
+// Per-check status tones shown as the status bar on a GitHub tile, derived
+// from the check runs already fetched inside getMonitorTileInfo().
+export function githubStatusLine(details: MonitorDetails): Tone[] {
+  if (details.type !== "github") return []
+  return details.checks.map((run): Tone => {
+    if (run.status === "completed") {
+      if (run.conclusion === "success") return "ok"
+      if (run.conclusion === "failure") return "down"
+    }
+    return "unknown"
+  })
+}

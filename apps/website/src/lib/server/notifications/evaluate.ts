@@ -1,4 +1,8 @@
-import type { Config, MonitorTile } from "@mon/config"
+import {
+  monitorIntervalSeconds,
+  type Config,
+  type MonitorTile,
+} from "@mon/config"
 import { and, eq, sql } from "@mon/db/drizzle"
 import {
   notificationState,
@@ -6,11 +10,8 @@ import {
 } from "@mon/db/schema"
 
 import { db } from "@/lib/server/db"
-import { getStatus } from "@/lib/server/monitors"
-import {
-  getMonitorDetails,
-  monitorWarnings,
-} from "@/lib/server/monitors/details"
+import { getLatestCheck, statusFromCheck } from "@/lib/server/monitors"
+import { getMonitorState } from "@/lib/server/monitors/state"
 import type { MonitorStatus } from "@/lib/server/monitors/status"
 
 import { deliver, type Channel, type DeliveryOptions } from "./channels"
@@ -25,6 +26,31 @@ import {
 } from "./rules"
 
 const STATUSES = new Set<MonitorStatus>(["online", "offline", "unknown"])
+
+// Bounded parallelism for monitor evaluation: fast on large boards while
+// staying comfortably below the Postgres connection pool limit.
+export const EVALUATION_CONCURRENCY = 6
+
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const limit = Math.max(1, Math.min(Math.floor(concurrency), items.length))
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++
+      results[index] = await fn(items[index]!, index)
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, worker))
+  return results
+}
 
 function toState(row: DbSelectNotificationState): NotificationState {
   const notified = row.notifiedStatus
@@ -41,16 +67,19 @@ function toState(row: DbSelectNotificationState): NotificationState {
 
 async function observe(
   tile: MonitorTile,
+  intervalSeconds: number,
   withWarnings: boolean,
   now: Date,
 ): Promise<Observation> {
-  const status = await getStatus(tile.type, tile.key)
-  if (!withWarnings) return { status, warnings: null }
-  const details = await getMonitorDetails(tile.type, tile.key, now, {
-    disks:
-      tile.type === "agent" ? tile.disks.map((disk) => disk.name) : undefined,
-  })
-  return { status, warnings: monitorWarnings(details, now) }
+  if (!withWarnings) {
+    const lastCheck = await getLatestCheck(tile.type, tile.key)
+    return {
+      status: statusFromCheck(tile.type, lastCheck, intervalSeconds, now),
+      warnings: null,
+    }
+  }
+  const { status, warnings } = await getMonitorState(tile, intervalSeconds, now)
+  return { status, warnings }
 }
 
 // Records one observation. Returns false when another website instance
@@ -93,6 +122,7 @@ export type EvaluateOptions = {
   channels: Channel[]
   now?: Date
   delivery?: DeliveryOptions
+  concurrency?: number
 }
 
 // One pass over every monitor: observe it, store what changed and send the
@@ -102,6 +132,7 @@ export async function evaluateNotifications({
   channels,
   now = new Date(),
   delivery,
+  concurrency = EVALUATION_CONCURRENCY,
 }: EvaluateOptions): Promise<NotificationEvent[]> {
   const settings = config.notifications
   if (!settings.enabled || channels.length === 0) return []
@@ -113,25 +144,31 @@ export async function evaluateNotifications({
     ]),
   )
 
-  const events: NotificationEvent[] = []
-  for (const tile of selectMonitors(config)) {
-    try {
-      const observation = await observe(tile, settings.warnings, now)
-      const row = rows.get(`${tile.type}:${tile.key}`)
-      const { next, events: due } = decide(
-        row && toState(row),
-        observation,
-        settings.grace_period_seconds * 1000,
-        now,
-      )
-      if (!(await record(tile, row, next, now))) continue
-      const monitor = {
-        type: tile.type,
-        key: tile.key,
-        name: tile.name ?? tile.key,
-      }
-      for (const event of due) {
-        events.push({
+  const perMonitor = await mapWithConcurrency(
+    selectMonitors(config),
+    concurrency,
+    async (tile): Promise<NotificationEvent[]> => {
+      try {
+        const observation = await observe(
+          tile,
+          monitorIntervalSeconds(config, tile),
+          settings.warnings,
+          now,
+        )
+        const row = rows.get(`${tile.type}:${tile.key}`)
+        const { next, events: due } = decide(
+          row && toState(row),
+          observation,
+          settings.grace_period_seconds * 1000,
+          now,
+        )
+        if (!(await record(tile, row, next, now))) return []
+        const monitor = {
+          type: tile.type,
+          key: tile.key,
+          name: tile.name ?? tile.key,
+        }
+        return due.map((event) => ({
           ...event,
           ...describeEvent(event, monitor, next.observedSince),
           monitor,
@@ -139,15 +176,18 @@ export async function evaluateNotifications({
           since: next.observedSince,
           at: now,
           url: settings.board_url,
-        })
+        }))
+      } catch (err) {
+        console.error(
+          `[notifications] could not evaluate ${tile.type} "${tile.key}":`,
+          err,
+        )
+        return []
       }
-    } catch (err) {
-      console.error(
-        `[notifications] could not evaluate ${tile.type} "${tile.key}":`,
-        err,
-      )
-    }
-  }
+    },
+  )
+
+  const events = perMonitor.flat()
 
   await Promise.all(
     events.flatMap((event) =>

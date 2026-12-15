@@ -110,6 +110,24 @@ describe("reportGaps", () => {
     ).toEqual([])
     expect(reportGaps([], now)).toEqual([])
   })
+
+  it("handles single-report history and exact threshold boundaries", () => {
+    const atThreshold = new Date(now.getTime() - STALE_AFTER_MS)
+    const pastThreshold = new Date(now.getTime() - STALE_AFTER_MS - 1)
+    expect(reportGaps([atThreshold], now)).toEqual([])
+    expect(reportGaps([pastThreshold], now)).toEqual([
+      { start: pastThreshold, end: now, error: NO_REPORT },
+    ])
+  })
+
+  it("ignores duplicate timestamps while detecting surrounding silences", () => {
+    expect(
+      reportGaps([minutesAgo(20), minutesAgo(20), minutesAgo(10)], now),
+    ).toEqual([
+      { start: minutesAgo(20), end: minutesAgo(10), error: NO_REPORT },
+      { start: minutesAgo(10), end: now, error: NO_REPORT },
+    ])
+  })
 })
 
 describe("staleAfterMs", () => {
@@ -162,6 +180,31 @@ describe("groupFailures", () => {
     expect(groupFailures(pings)).toHaveLength(3)
     expect(groupFailures(pings, 300)).toEqual([
       { start: minutesAgo(20), end: minutesAgo(5), error: "timeout" },
+    ])
+  })
+
+  it("handles empty input, single failure, and exact 3*step split boundary", () => {
+    expect(groupFailures([])).toEqual([])
+    expect(groupFailures([timeout(5)])).toEqual([
+      { start: minutesAgo(5), end: minutesAgo(4), error: "timeout" },
+    ])
+    // 1 ms under 3 minutes merges; exactly 3 minutes splits.
+    const almostThreeMinLater = new Date(minutesAgo(10).getTime() + 179_999)
+    expect(
+      groupFailures([
+        timeout(10),
+        { timestamp: almostThreeMinLater, error: "timeout" },
+      ]),
+    ).toEqual([
+      {
+        start: minutesAgo(10),
+        end: new Date(almostThreeMinLater.getTime() + 60_000),
+        error: "timeout",
+      },
+    ])
+    expect(groupFailures([timeout(10), timeout(7)])).toEqual([
+      { start: minutesAgo(10), end: minutesAgo(9), error: "timeout" },
+      { start: minutesAgo(7), end: minutesAgo(6), error: "timeout" },
     ])
   })
 })
