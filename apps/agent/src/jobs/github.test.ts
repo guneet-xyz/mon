@@ -202,5 +202,32 @@ describe("pingGithub", () => {
     expect(fetchCalls[0]!.options.headers.Authorization).toBe(
       "Bearer ghp_test123",
     )
+    expect(fetchCalls[0]!.options.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("returns ping with error when the GitHub API request times out", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Promise(() => {})
+      },
+    })
+    try {
+      const result = await pingGithub(tile, {
+        fetch: ((_url: string | URL | Request, init?: RequestInit) =>
+          globalThis.fetch(server.url, init)) as typeof fetch,
+        agentId: "test-agent",
+        timeoutMs: 50,
+      })
+
+      expect(result.pings).toHaveLength(1)
+      expect(result.pings[0]!.kind).toBe("github_ping")
+      expect(result.pings[0]!.error).toBeTruthy()
+      expect(result.pings[0]!.commit_hash).toBeNull()
+      expect(result.pings[0]!.check_run_id).toBeNull()
+      expect(result.checkRuns).toHaveLength(0)
+    } finally {
+      server.stop(true)
+    }
   })
 })

@@ -46,9 +46,15 @@ export type GithubJobResult = {
   checkRuns: GithubCheckRunDTO[]
 }
 
+export const REQUEST_TIMEOUT_MS = 15_000
+
 export async function pingGithub(
   tile: GithubJobTile,
-  deps?: { fetch?: typeof globalThis.fetch; agentId?: string },
+  deps?: {
+    fetch?: typeof globalThis.fetch
+    agentId?: string
+    timeoutMs?: number
+  },
 ): Promise<GithubJobResult> {
   const agentId = deps?.agentId ?? env.AGENT_ID
   const recordedAt = new Date().toISOString()
@@ -86,7 +92,10 @@ export async function pingGithub(
 
     let resp: Response
     try {
-      resp = await fetchFn(url, { headers })
+      resp = await fetchFn(url, {
+        headers,
+        signal: AbortSignal.timeout(deps?.timeoutMs ?? REQUEST_TIMEOUT_MS),
+      })
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error))
     }

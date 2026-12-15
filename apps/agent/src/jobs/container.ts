@@ -3,6 +3,7 @@ import type { ContainerJobTile, ContainerPingDTO } from "@mon/contracts"
 import { env } from "../env"
 
 const DEFAULT_DOCKER_SOCKET = "unix:///var/run/docker.sock"
+export const REQUEST_TIMEOUT_MS = 15_000
 
 // Bun's fetch accepts `unix` to send the request over a Unix domain socket.
 export function dockerRequest(
@@ -89,6 +90,7 @@ function inspectDetails(json: any): Details {
 async function readStats(
   tile: ContainerJobTile,
   fetchFn: typeof globalThis.fetch,
+  timeoutMs: number,
 ): Promise<
   Pick<Details, "cpu_percent" | "memory_bytes" | "memory_limit_bytes">
 > {
@@ -102,7 +104,10 @@ async function readStats(
       tile,
       "stats?stream=false&one-shot=true",
     )
-    const res = await fetchFn(url, init)
+    const res = await fetchFn(url, {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
     if (!res.ok) return none
     const stats: any = await res.json()
 
@@ -142,7 +147,11 @@ async function readStats(
 
 export async function pingContainer(
   tile: ContainerJobTile,
-  deps?: { fetch?: typeof globalThis.fetch; agentId?: string },
+  deps?: {
+    fetch?: typeof globalThis.fetch
+    agentId?: string
+    timeoutMs?: number
+  },
 ): Promise<ContainerPingDTO> {
   const base = {
     kind: "container" as const,
@@ -154,8 +163,12 @@ export async function pingContainer(
 
   try {
     const fetchFn = deps?.fetch ?? globalThis.fetch
+    const timeoutMs = deps?.timeoutMs ?? REQUEST_TIMEOUT_MS
     const { url, init } = dockerRequest(tile)
-    const res = await fetchFn(url, init)
+    const res = await fetchFn(url, {
+      ...init,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
 
     if (!res.ok) {
       return { ...base, error: `HTTP ${res.status}` }
@@ -170,7 +183,7 @@ export async function pingContainer(
     return {
       ...base,
       ...details,
-      ...(await readStats(tile, fetchFn)),
+      ...(await readStats(tile, fetchFn, timeoutMs)),
       error: null,
     }
   } catch (error) {

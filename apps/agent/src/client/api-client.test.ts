@@ -15,11 +15,12 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 }
 
 describe("WebsiteApiClient.getJobs", () => {
-  it("sends Authorization and X-Agent-Id headers", async () => {
+  it("sends Authorization, X-Agent-Id headers, and a timeout signal", async () => {
     const fetchMock = mock(async (_url: string, init?: RequestInit) => {
       const headers = init?.headers as Record<string, string>
       expect(headers["Authorization"]).toBe("Bearer tok-123")
       expect(headers["X-Agent-Id"]).toBe("agent-A")
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
       return jsonResponse({ tiles: [] })
     })
     const client = new WebsiteApiClient(
@@ -55,6 +56,27 @@ describe("WebsiteApiClient.getJobs", () => {
       fetchMock as unknown as typeof fetch,
     )
     await expect(client.getJobs()).rejects.toBeInstanceOf(UnreachableError)
+  })
+
+  it("aborts and throws UnreachableError when the request times out", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Promise(() => {})
+      },
+    })
+    try {
+      const client = new WebsiteApiClient(
+        server.url.origin,
+        "d",
+        "t",
+        globalThis.fetch,
+        50,
+      )
+      await expect(client.getJobs()).rejects.toBeInstanceOf(UnreachableError)
+    } finally {
+      server.stop(true)
+    }
   })
 })
 
@@ -146,6 +168,58 @@ describe("WebsiteApiClient.pushHostPing", () => {
       }),
     ).rejects.toBeInstanceOf(UnreachableError)
   })
+
+  it("passes an AbortSignal and throws UnreachableError on timeout", async () => {
+    const fetchMock = mock(async (_url: string, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+      return jsonResponse({ ok: true, deduplicated: false })
+    })
+    const okClient = new WebsiteApiClient(
+      "https://x.test",
+      "d",
+      "t",
+      fetchMock as unknown as typeof fetch,
+    )
+    await okClient.pushHostPing({
+      kind: "host",
+      ping_id: "55555555-5555-5555-5555-555555555555",
+      agent_id: "d",
+      recorded_at: "2026-05-18T00:00:00.000Z",
+      key: "k",
+      latency_ms: 5,
+      error: null,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Promise(() => {})
+      },
+    })
+    try {
+      const slowClient = new WebsiteApiClient(
+        server.url.origin,
+        "d",
+        "t",
+        globalThis.fetch,
+        50,
+      )
+      await expect(
+        slowClient.pushHostPing({
+          kind: "host",
+          ping_id: "66666666-6666-6666-6666-666666666666",
+          agent_id: "d",
+          recorded_at: "2026-05-18T00:00:00.000Z",
+          key: "k",
+          latency_ms: 5,
+          error: null,
+        }),
+      ).rejects.toBeInstanceOf(UnreachableError)
+    } finally {
+      server.stop(true)
+    }
+  })
 })
 
 describe("parseJobs", () => {
@@ -158,6 +232,50 @@ describe("parseJobs", () => {
       ],
     })
     expect(jobs.tiles.map((t) => t.id)).toEqual(["h"])
+  })
+
+  it("logs safe metadata without leaking github_token when skipping malformed tiles", () => {
+    const sentinel = "ghp_super_secret_sentinel_987654321"
+    const warnings: unknown[][] = []
+    const origWarn = console.warn
+    console.warn = ((...args: unknown[]) => {
+      warnings.push(args)
+    }) as typeof console.warn
+    try {
+      const jobs = parseJobs({
+        tiles: [
+          {
+            kind: "github",
+            id: "broken-gh-tile",
+            cron: "0 * * * * *",
+            // missing required `repo`
+            github_token: sentinel,
+          },
+          {
+            kind: "future-github",
+            id: "unknown-gh-tile",
+            github_token: sentinel,
+          },
+          null,
+        ],
+      })
+      expect(jobs.tiles).toEqual([])
+    } finally {
+      console.warn = origWarn
+    }
+
+    expect(warnings).toHaveLength(3)
+    const serialized = JSON.stringify(warnings)
+    expect(serialized).not.toContain(sentinel)
+    expect(serialized).not.toContain("github_token")
+    expect(warnings[0]![1]).toMatchObject({
+      kind: "github",
+      id: "broken-gh-tile",
+    })
+    expect(warnings[1]![1]).toMatchObject({
+      kind: "future-github",
+      id: "unknown-gh-tile",
+    })
   })
 
   it("reads interval_seconds, which older websites don't send", () => {

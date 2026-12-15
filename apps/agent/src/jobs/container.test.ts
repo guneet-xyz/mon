@@ -109,7 +109,7 @@ describe("pingContainer", () => {
     expect(result.error).toContain("invalid json")
   })
 
-  it("sends unix:// sockets through Bun's unix fetch option", async () => {
+  it("sends unix:// sockets through Bun's unix fetch option with a timeout signal", async () => {
     mockFetch = mock(async () => ({
       ok: true,
       json: async () => ({ State: { Status: "running" } }),
@@ -119,7 +119,17 @@ describe("pingContainer", () => {
 
     expect(mockFetch).toHaveBeenCalledWith(
       "http://localhost/v1.41/containers/my-app/json",
-      { unix: "/var/run/docker.sock" },
+      expect.objectContaining({
+        unix: "/var/run/docker.sock",
+        signal: expect.any(AbortSignal),
+      }),
+    )
+    expect(mockFetch).toHaveBeenCalledWith(
+      "http://localhost/v1.41/containers/my-app/stats?stream=false&one-shot=true",
+      expect.objectContaining({
+        unix: "/var/run/docker.sock",
+        signal: expect.any(AbortSignal),
+      }),
     )
   })
 
@@ -274,5 +284,58 @@ describe("pingContainer", () => {
       ),
     ).toBeNull()
     expect(cpuPercent(undefined, { container: 5, system: 20 }, 2)).toBeNull()
+  })
+
+  it("returns DTO with error when the Docker inspect request times out", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mon-docker-timeout-"))
+    const socketPath = join(dir, "docker.sock")
+    const server = Bun.serve({
+      unix: socketPath,
+      fetch() {
+        return new Promise(() => {})
+      },
+    })
+
+    try {
+      const result = await pingContainer(
+        { ...tile, docker_socket: `unix://${socketPath}` },
+        { agentId: "test-agent", timeoutMs: 50 },
+      )
+      expect(result.kind).toBe("container")
+      expect(result.error).toBeTruthy()
+    } finally {
+      server.stop(true)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("falls back to null stats when the Docker stats request times out", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mon-docker-stats-timeout-"))
+    const socketPath = join(dir, "docker.sock")
+    const server = Bun.serve({
+      unix: socketPath,
+      fetch(req) {
+        const { pathname } = new URL(req.url)
+        if (pathname === "/v1.41/containers/my-app/json") {
+          return Response.json({ State: { Status: "running" } })
+        }
+        return new Promise(() => {})
+      },
+    })
+
+    try {
+      const result = await pingContainer(
+        { ...tile, docker_socket: `unix://${socketPath}` },
+        { agentId: "test-agent", timeoutMs: 50 },
+      )
+      expect(result.error).toBeNull()
+      expect(result.state).toBe("running")
+      expect(result.cpu_percent).toBeNull()
+      expect(result.memory_bytes).toBeNull()
+      expect(result.memory_limit_bytes).toBeNull()
+    } finally {
+      server.stop(true)
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
