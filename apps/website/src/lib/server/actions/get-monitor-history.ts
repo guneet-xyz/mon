@@ -25,12 +25,13 @@ export async function getMonitorHistory(
   const config = findMonitor(board, type, dbKey)
   if (!config) return null
   const intervalSeconds = monitorIntervalSeconds(board, config)
+  const now = new Date()
 
   const [series, uptime, incidents, firstCheck] = await Promise.all([
-    getSeries(type, dbKey, range),
-    getUptime(type, dbKey, new Date(), intervalSeconds),
-    getIncidents(type, dbKey, range, intervalSeconds),
-    getFirstCheck(type, dbKey),
+    getSeries(type, dbKey, range, now),
+    getUptime(type, dbKey, now, intervalSeconds),
+    getIncidents(type, dbKey, range, intervalSeconds, now),
+    getFirstCheck(type, dbKey, now),
   ])
   return { series, uptime, incidents, firstCheck }
 }

@@ -10,7 +10,13 @@ import {
 
 import { db } from "@/lib/server/db"
 
+import { NO_REPORT, STALE_AFTER_MS, type Incident } from "./status"
+
 const HOUR_MS = 60 * 60 * 1000
+
+// Cap returned incidents per range so memory and response payloads stay
+// O(incidents) even for flapping monitors over 30 days.
+export const MAX_INCIDENTS = 200
 
 // Each range is downsampled to roughly 300 points.
 export const HISTORY_RANGES = {
@@ -147,18 +153,42 @@ export async function getSeries(
   return null
 }
 
-// When an agent reported, for finding the gaps between its reports.
-export async function getReportTimestamps(
+// Periods with no report for longer than `staleAfter`, computed directly in
+// SQL using LAG over the (key, timestamp DESC) index so 30-day queries never
+// stream every raw timestamp into Node.js. Silence before the first report in
+// the range is not counted: the agent may not have existed yet.
+export async function getAgentReportGaps(
   key: string,
   range: HistoryRange,
   now = new Date(),
-): Promise<Date[]> {
+  staleAfter = STALE_AFTER_MS,
+  limit = MAX_INCIDENTS,
+): Promise<Array<Incident>> {
   const t = systemPings
-  const rows = await db.execute<{ timestamp: Date }>(sql`
-    select ${t.timestamp} as timestamp from ${t}
-    where ${t.key} = ${key} and ${t.timestamp} >= ${since(range, now)}
-    order by ${t.timestamp}`)
-  return rows.map((row) => new Date(row.timestamp))
+  const from = since(range, now)
+  const until = sql`${now.toISOString()}::timestamptz`
+  const staleInterval = sql`${`${staleAfter} milliseconds`}::interval`
+  const maxRows = Math.max(0, Math.floor(limit))
+  const rows = await db.execute<{ start: Date; end: Date }>(sql`
+    select start, "end"
+    from (
+      select
+        ${t.timestamp} as start,
+        coalesce(
+          lag(${t.timestamp}) over (order by ${t.timestamp} desc),
+          ${until}
+        ) as "end"
+      from ${t}
+      where ${t.key} = ${key} and ${t.timestamp} >= ${from}
+    ) gaps
+    where "end" - start > ${staleInterval}
+    order by start desc
+    limit ${maxRows}::int`)
+  return rows.map((row) => ({
+    start: new Date(row.start),
+    end: new Date(row.end),
+    error: NO_REPORT,
+  }))
 }
 
 const BUCKET_ORIGIN_MS = Date.UTC(2000, 0, 1)
@@ -264,20 +294,71 @@ export async function getUptime(
   }
 }
 
-export async function getIncidentPings(
+// Consecutive failed checks with the same error grouped into incident runs
+// directly in SQL (gaps-and-islands via window functions), bounded to the most
+// recent `limit` incidents. Matches `groupFailures()` semantics: pings merge
+// when `error` matches and `ts - prev_ts < 3 * stepMs`, and each incident ends
+// `stepMs` (at least 60 s) after its last failing ping.
+export async function getFailureIncidents(
   type: MonitorTile["type"],
   key: string,
   range: HistoryRange,
+  intervalSeconds = 60,
   now = new Date(),
-): Promise<Array<{ timestamp: Date; error: string }>> {
+  limit = MAX_INCIDENTS,
+): Promise<Array<Incident>> {
   const t = TABLES[type]
-  const rows = await db.execute<{ timestamp: Date; error: string }>(sql`
-    select ${t.timestamp} as timestamp, ${t.error} as error
-    from ${t}
-    where ${t.key} = ${key} and ${t.error} is not null and ${t.timestamp} >= ${since(range, now)}
-    order by ${t.timestamp}`)
+  const from = since(range, now)
+  const stepMs = Math.max(60, intervalSeconds) * 1000
+  const stepInterval = sql`${`${stepMs} milliseconds`}::interval`
+  const maxGapInterval = sql`${`${3 * stepMs} milliseconds`}::interval`
+  const maxRows = Math.max(0, Math.floor(limit))
+  const rows = await db.execute<{ start: Date; end: Date; error: string }>(sql`
+    with failed as (
+      select
+        ${t.timestamp} as ts,
+        ${t.error} as error,
+        ${t.pingId} as ping_id,
+        lag(${t.timestamp}) over (
+          order by ${t.timestamp}, ${t.error}, ${t.pingId}
+        ) as prev_ts,
+        lag(${t.error}) over (
+          order by ${t.timestamp}, ${t.error}, ${t.pingId}
+        ) as prev_error
+      from ${t}
+      where ${t.key} = ${key}
+        and ${t.error} is not null
+        and ${t.timestamp} >= ${from}
+    ),
+    marked as (
+      select
+        ts,
+        error,
+        sum(
+          case
+            when prev_ts is null
+              or prev_error is distinct from error
+              or ts - prev_ts >= ${maxGapInterval}
+            then 1
+            else 0
+          end
+        ) over (
+          order by ts, error, ping_id
+          rows between unbounded preceding and current row
+        ) as run_id
+      from failed
+    )
+    select
+      min(ts) as start,
+      max(ts) + ${stepInterval} as "end",
+      min(error) as error
+    from marked
+    group by run_id
+    order by start desc, error asc
+    limit ${maxRows}::int`)
   return rows.map((row) => ({
-    timestamp: new Date(row.timestamp),
+    start: new Date(row.start),
+    end: new Date(row.end),
     error: row.error,
   }))
 }

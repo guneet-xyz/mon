@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 
 import type { MonitorDetails } from "@/lib/server/monitors/details"
 
-import { monitorState } from "./monitor-state"
+import { githubStatusLine, monitorState } from "./monitor-state"
 
 const now = new Date("2026-01-01T12:00:00Z")
 const ago = (ms: number) => new Date(now.getTime() - ms)
@@ -104,5 +104,30 @@ describe("monitorState", () => {
         now,
       ),
     ).toEqual({ tone: "unknown", message: "No check for 2 h" })
+  })
+})
+
+describe("githubStatusLine", () => {
+  it("maps GitHub check runs from monitor details into status bar tones", () => {
+    const details: MonitorDetails = {
+      type: "github",
+      checks: [
+        { name: "build", status: "completed", conclusion: "success" },
+        { name: "lint", status: "completed", conclusion: "failure" },
+        { name: "e2e", status: "in_progress", conclusion: null },
+        { name: "docs", status: "completed", conclusion: "skipped" },
+      ],
+    }
+    expect(githubStatusLine(details)).toEqual([
+      "ok",
+      "down",
+      "unknown",
+      "unknown",
+    ])
+  })
+
+  it("returns an empty status line for non-github details or empty checks", () => {
+    expect(githubStatusLine({ type: "github", checks: [] })).toEqual([])
+    expect(githubStatusLine(host)).toEqual([])
   })
 })
