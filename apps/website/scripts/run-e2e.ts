@@ -4,14 +4,21 @@
  *
  * Lifecycle (CRITICAL ORDER — Playwright starts webServer BEFORE globalSetup):
  *   1. Start ephemeral Postgres testcontainer (createTestDb).
- *   2. Copy the requested fixture TOML to /tmp/mon-e2e-config.toml.
+ *   2. Copy the requested fixture TOML to a unique per-run temp directory.
  *   3. Write apps/website/.env.test.local with DATABASE_URL + CONFIG_PATH + SKIP_ENV_VALIDATION=1
  *      so the Next.js child auto-loads it on NODE_ENV=test.
  *   4. Write apps/website/.e2e-runtime.json so individual e2e specs can read runtime context.
  *   5. Spawn `bunx playwright test ...`.
  *   6. Forward exit code; always tear down container + runtime files in `finally`.
  */
-import { copyFileSync, existsSync, rmSync, writeFileSync } from "fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "fs"
+import { tmpdir } from "os"
 import { dirname, join, resolve } from "path"
 import { fileURLToPath } from "url"
 
@@ -41,12 +48,12 @@ if (buildBundle.exitCode !== 0 || !existsSync(TEST_UTILS_BUNDLE)) {
 }
 const ENV_FILE = join(WEBSITE_DIR, ".env.test.local")
 const RUNTIME_FILE = join(WEBSITE_DIR, ".e2e-runtime.json")
-const CONFIG_PATH = "/tmp/mon-e2e-config.toml"
 
 const fixtureName = process.env.E2E_FIXTURE ?? "single-github.toml"
 const forwardedArgs = process.argv.slice(2)
 
 let testDb: Awaited<ReturnType<typeof createTestDb>> | null = null
+let configDir: string | null = null
 let cleanedUp = false
 
 function cleanup(): void {
@@ -57,9 +64,17 @@ function cleanup(): void {
   } catch {
     // best-effort
   }
-  for (const file of [ENV_FILE, RUNTIME_FILE, CONFIG_PATH]) {
+  for (const file of [ENV_FILE, RUNTIME_FILE]) {
     try {
       if (existsSync(file)) rmSync(file, { force: true })
+    } catch {
+      // best-effort
+    }
+  }
+  if (configDir) {
+    try {
+      if (existsSync(configDir))
+        rmSync(configDir, { recursive: true, force: true })
     } catch {
       // best-effort
     }
@@ -87,13 +102,15 @@ let exitCode = 1
 try {
   testDb = await createTestDb()
 
-  copyFileSync(fixturePath(fixtureName), CONFIG_PATH)
+  configDir = mkdtempSync(join(tmpdir(), "mon-e2e-"))
+  const configPath = join(configDir, "config.toml")
+  copyFileSync(fixturePath(fixtureName), configPath)
 
   writeFileSync(
     ENV_FILE,
     [
       `DATABASE_URL=${testDb.url}`,
-      `CONFIG_PATH=${CONFIG_PATH}`,
+      `CONFIG_PATH=${configPath}`,
       `SKIP_ENV_VALIDATION=1`,
       "",
     ].join("\n"),
@@ -104,7 +121,7 @@ try {
     JSON.stringify(
       {
         databaseUrl: testDb.url,
-        configPath: CONFIG_PATH,
+        configPath,
         fixtureName,
       },
       null,

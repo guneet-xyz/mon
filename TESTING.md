@@ -26,17 +26,17 @@ bun run screenshots       # screenshot tour (Playwright) → apps/website/screen
 Prerequisites:
 
 - Bun `1.2.15` (pinned in CI)
-- Docker daemon running, current user in the `docker` group. `createTestDb()` starts a throwaway `postgres:16` container per call and applies `schema.ts` with `drizzle-kit push --force`
+- Docker daemon running, current user in the `docker` group. `createTestDb()` starts a throwaway `postgres:16` container per call with `--tmpfs /var/lib/postgresql/data` (so no anonymous data volume is created), removes it with `docker rm -fv`, and applies `schema.ts` with `drizzle-kit push --force`
 - For E2E: Playwright's Chromium (`cd apps/website && bunx playwright install chromium`)
 
 E2E must be invoked through `bun run e2e` (from `apps/website`) or `bun run test:e2e` (repo root), never `bunx playwright test` directly. The wrapper ([`apps/website/scripts/run-e2e.ts`](apps/website/scripts/run-e2e.ts)):
 
 1. builds the `@mon/test-utils` CJS bundle the specs load;
-2. starts a test Postgres and copies a fixture config (`E2E_FIXTURE`, default `single-github.toml`) to `/tmp/mon-e2e-config.toml`;
+2. starts a test Postgres and copies a fixture config (`E2E_FIXTURE`, default `single-github.toml`) to a unique per-run temporary directory (`mon-e2e-…/config.toml`, removed on exit);
 3. writes `apps/website/.env.test.local` and `apps/website/.e2e-runtime.json` for the website and the specs;
 4. runs Playwright, which starts `next dev` on `E2E_PORT` (default `3055`).
 
-The agent bundle (`apps/agent/dist/agent.cjs`) must already be built; `bun run test:e2e` does that. Set `E2E_PORT` when anything else may use `3055`. The config path is fixed, so don't run two E2E suites on the same machine at the same time.
+The agent bundle (`apps/agent/dist/agent.cjs`) must already be built; `bun run test:e2e` does that. Set `E2E_PORT` when anything else may use `3055`. Each checkout's `.env.test.local` and `.e2e-runtime.json` are local to `apps/website`, and the config file lives in a per-run temp directory, so concurrent runs across separate checkouts/worktrees with distinct `E2E_PORT`s do not collide.
 
 ## 3. Test layout
 
@@ -172,7 +172,7 @@ These helpers (and `createTestDb()`) register exit handlers, so `Ctrl-C` during 
 - **No fixed sleeps for UI state in E2E.** Use Playwright `expect.poll(...)` or `expect(locator).toBeVisible({ timeout })`. Polling the database in a loop with a deadline is fine.
 - **No snapshot files** for tile output. Pin behaviour via explicit assertions.
 - **No real GitHub tokens.** E2E hits `createMockGithubServer()` via `GITHUB_API_BASE_URL`.
-- **No leftover Docker containers.** `createTestDb()` cleans up on exit and on `SIGINT`/`SIGTERM`, but if you bypass it, run `docker ps --filter "name=mon-test-" -q | xargs -r docker rm -f`.
+- **No leftover Docker containers.** `createTestDb()` cleans up on exit and on `SIGINT`/`SIGTERM`, but if you bypass it, run `docker ps --filter "name=mon-test-" -q | xargs -r docker rm -fv`.
 - **Do not call `bunx playwright test` directly.** Always `bun run e2e` so the runtime is provisioned.
 - **Do not import `../*` from website tests.** Same lint rule as production code: use `@mon/*` or `@/*`.
 
@@ -185,7 +185,7 @@ These helpers (and `createTestDb()`) register exit handlers, so `Ctrl-C` during 
 | Run one spec                        | `cd apps/website && bun run e2e -- e2e/multi-agent.e2e.ts`                                                     |
 | "port in use" / website won't start | `lsof -iTCP:${E2E_PORT:-3055} -sTCP:LISTEN -P -n`, or pick another `E2E_PORT`                                  |
 | Agent exits with code 78            | Its token doesn't match the config's `token_hash` (or the config wasn't settled yet; use `writeRuntimeConfig`) |
-| Stray Postgres containers           | `docker ps --filter "name=mon-test-" -q \| xargs -r docker rm -f`                                              |
+| Stray Postgres containers           | `docker ps --filter "name=mon-test-" -q \| xargs -r docker rm -fv`                                             |
 
 CI uploads the Playwright HTML report as the `playwright-report` artifact for 14 days; download it from the failed run's Summary page.
 
