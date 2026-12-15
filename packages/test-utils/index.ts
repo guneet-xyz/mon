@@ -16,6 +16,24 @@ export interface TestDb {
   stop: () => void
 }
 
+const POSTGRES_IMAGE = "postgres:16"
+const POSTGRES_DATA_DIR = "/var/lib/postgresql/data"
+
+export function buildTestDbRunCommand(
+  containerName: string,
+  port: number,
+): string {
+  // Mount tmpfs over Postgres's declared VOLUME path so Docker never creates
+  // an anonymous data volume on disk for throwaway test databases.
+  return `docker run -d --rm --tmpfs ${POSTGRES_DATA_DIR} --name ${containerName} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mon_test -p ${port}:5432 ${POSTGRES_IMAGE}`
+}
+
+export function buildTestDbRemoveCommand(containerName: string): string {
+  // -v also removes any anonymous volumes if the image ever declares another
+  // VOLUME path (forced removal skips --rm's automatic volume cleanup).
+  return `docker rm -fv ${containerName}`
+}
+
 const activeContainers = new Set<string>()
 const activeServers = new Set<{ stop: () => void | Promise<void> }>()
 let exitHandlersRegistered = false
@@ -26,7 +44,7 @@ function registerExitHandlers() {
   const cleanup = () => {
     for (const name of activeContainers) {
       try {
-        execSync(`docker rm -f ${name}`, { stdio: "pipe" })
+        execSync(buildTestDbRemoveCommand(name), { stdio: "pipe" })
       } catch {
         // best-effort
       }
@@ -114,10 +132,7 @@ export async function createTestDb(): Promise<TestDb> {
   const port = await getFreePort()
   const containerName = `mon-test-${port}-${Math.random().toString(36).slice(2, 8)}`
 
-  execSync(
-    `docker run -d --rm --name ${containerName} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mon_test -p ${port}:5432 postgres:16`,
-    { stdio: "pipe" },
-  )
+  execSync(buildTestDbRunCommand(containerName, port), { stdio: "pipe" })
   activeContainers.add(containerName)
 
   const url = `postgres://postgres:test@localhost:${port}/mon_test`
@@ -127,7 +142,7 @@ export async function createTestDb(): Promise<TestDb> {
     applySchema(url)
   } catch (err) {
     try {
-      execSync(`docker rm -f ${containerName}`, { stdio: "pipe" })
+      execSync(buildTestDbRemoveCommand(containerName), { stdio: "pipe" })
     } catch {
       // best-effort
     }
@@ -148,7 +163,7 @@ export async function createTestDb(): Promise<TestDb> {
       // best-effort
     }
     try {
-      execSync(`docker rm -f ${containerName}`, { stdio: "pipe" })
+      execSync(buildTestDbRemoveCommand(containerName), { stdio: "pipe" })
     } catch {
       // best-effort
     }

@@ -30,6 +30,8 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // index.ts
 var index_exports = {};
 __export(index_exports, {
+  buildTestDbRemoveCommand: () => buildTestDbRemoveCommand,
+  buildTestDbRunCommand: () => buildTestDbRunCommand,
   createMockGithubServer: () => createMockGithubServer,
   createMockHttpHost: () => createMockHttpHost,
   createMockNotifyServer: () => createMockNotifyServer,
@@ -242,6 +244,14 @@ function fixturePath(name) {
 
 // index.ts
 var import_meta2 = {};
+var POSTGRES_IMAGE = "postgres:16";
+var POSTGRES_DATA_DIR = "/var/lib/postgresql/data";
+function buildTestDbRunCommand(containerName, port) {
+  return `docker run -d --rm --tmpfs ${POSTGRES_DATA_DIR} --name ${containerName} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mon_test -p ${port}:5432 ${POSTGRES_IMAGE}`;
+}
+function buildTestDbRemoveCommand(containerName) {
+  return `docker rm -fv ${containerName}`;
+}
 var activeContainers = /* @__PURE__ */ new Set();
 var activeServers = /* @__PURE__ */ new Set();
 var exitHandlersRegistered = false;
@@ -251,7 +261,7 @@ function registerExitHandlers() {
   const cleanup = () => {
     for (const name of activeContainers) {
       try {
-        (0, import_child_process.execSync)(`docker rm -f ${name}`, { stdio: "pipe" });
+        (0, import_child_process.execSync)(buildTestDbRemoveCommand(name), { stdio: "pipe" });
       } catch {
       }
     }
@@ -330,10 +340,7 @@ async function createTestDb() {
   registerExitHandlers();
   const port = await getFreePort();
   const containerName = `mon-test-${port}-${Math.random().toString(36).slice(2, 8)}`;
-  (0, import_child_process.execSync)(
-    `docker run -d --rm --name ${containerName} -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mon_test -p ${port}:5432 postgres:16`,
-    { stdio: "pipe" }
-  );
+  (0, import_child_process.execSync)(buildTestDbRunCommand(containerName, port), { stdio: "pipe" });
   activeContainers.add(containerName);
   const url = `postgres://postgres:test@localhost:${port}/mon_test`;
   try {
@@ -341,7 +348,7 @@ async function createTestDb() {
     applySchema(url);
   } catch (err) {
     try {
-      (0, import_child_process.execSync)(`docker rm -f ${containerName}`, { stdio: "pipe" });
+      (0, import_child_process.execSync)(buildTestDbRemoveCommand(containerName), { stdio: "pipe" });
     } catch {
     }
     activeContainers.delete(containerName);
@@ -359,7 +366,7 @@ async function createTestDb() {
     } catch {
     }
     try {
-      (0, import_child_process.execSync)(`docker rm -f ${containerName}`, { stdio: "pipe" });
+      (0, import_child_process.execSync)(buildTestDbRemoveCommand(containerName), { stdio: "pipe" });
     } catch {
     }
     activeContainers.delete(containerName);
@@ -657,6 +664,8 @@ async function createMockNotifyServer(opts) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  buildTestDbRemoveCommand,
+  buildTestDbRunCommand,
   createMockGithubServer,
   createMockHttpHost,
   createMockNotifyServer,
