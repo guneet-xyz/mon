@@ -4,6 +4,8 @@ import { join } from "path"
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test"
 
 import type { GithubCheckRunDTO, GithubPingDTO } from "@mon/contracts"
+import { eq } from "@mon/db/drizzle"
+import { githubCheckRun } from "@mon/db/schema"
 import { createTestDb, type TestDb } from "@mon/test-utils"
 
 import { env } from "@/env"
@@ -149,5 +151,76 @@ describe("github ingest against Postgres", () => {
       db: testDb.db,
     })
     expect(result).toEqual({ ok: true, deduplicated: true })
+  })
+
+  it("does not allow a different agent to overwrite an existing check run", async () => {
+    const checkRunId = 9301
+    const original: GithubCheckRunDTO = {
+      kind: "github_check_run",
+      ping_id: crypto.randomUUID(),
+      agent_id: "agent-1",
+      recorded_at: "2026-11-10T12:10:00.000Z",
+      key: "repo",
+      id: checkRunId,
+      name: "build",
+      status: "in_progress",
+      conclusion: null,
+      details_url: "https://github.com/owner/repo/runs/9301",
+      started_at: "2026-11-10T12:09:00.000Z",
+      completed_at: null,
+    }
+    const inserted = await insertGithubCheckRun(original, { db: testDb.db })
+    expect(inserted).toEqual({ ok: true, deduplicated: false })
+
+    // A different agent attempts to overwrite the same GitHub check-run id.
+    const spoofed: GithubCheckRunDTO = {
+      ...original,
+      ping_id: crypto.randomUUID(),
+      agent_id: "agent-2",
+      name: "spoofed",
+      status: "completed",
+      conclusion: "failure",
+      details_url: "https://evil.example/runs/9301",
+      completed_at: "2026-11-10T12:11:00.000Z",
+    }
+    const crossAgentResult = await insertGithubCheckRun(spoofed, {
+      db: testDb.db,
+    })
+    expect(crossAgentResult).toEqual({ ok: true, deduplicated: true })
+
+    const [afterCrossAgent] = await testDb.db
+      .select()
+      .from(githubCheckRun)
+      .where(eq(githubCheckRun.id, checkRunId))
+    expect(afterCrossAgent).toBeDefined()
+    expect(afterCrossAgent?.agentId).toBe("agent-1")
+    expect(afterCrossAgent?.name).toBe("build")
+    expect(afterCrossAgent?.status).toBe("in_progress")
+    expect(afterCrossAgent?.conclusion).toBeNull()
+    expect(afterCrossAgent?.detailsUrl).toBe(
+      "https://github.com/owner/repo/runs/9301",
+    )
+
+    // The owning agent can still legitimately update its own check run.
+    const ownerUpdate: GithubCheckRunDTO = {
+      ...original,
+      ping_id: crypto.randomUUID(),
+      status: "completed",
+      conclusion: "success",
+      completed_at: "2026-11-10T12:12:00.000Z",
+    }
+    const ownerResult = await insertGithubCheckRun(ownerUpdate, {
+      db: testDb.db,
+    })
+    expect(ownerResult).toEqual({ ok: true, deduplicated: true })
+
+    const [afterOwnerUpdate] = await testDb.db
+      .select()
+      .from(githubCheckRun)
+      .where(eq(githubCheckRun.id, checkRunId))
+    expect(afterOwnerUpdate?.agentId).toBe("agent-1")
+    expect(afterOwnerUpdate?.name).toBe("build")
+    expect(afterOwnerUpdate?.status).toBe("completed")
+    expect(afterOwnerUpdate?.conclusion).toBe("success")
   })
 })

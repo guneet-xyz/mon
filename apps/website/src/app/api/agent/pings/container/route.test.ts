@@ -18,7 +18,23 @@ function makeConfig() {
     agents: {
       [AGENT_ID]: { token_hash: hashToken(TOKEN) },
     },
-    tiles: [],
+    tiles: [
+      {
+        type: "container",
+        key: "container-1",
+        container_name: "app",
+        docker_socket: "unix:///var/run/docker.sock",
+        agent: AGENT_ID,
+      },
+      {
+        type: "container",
+        key: "container-other",
+        container_name: "other-app",
+        docker_socket: "unix:///var/run/docker.sock",
+        agent: "other-agent",
+      },
+      { type: "host", key: "host-1", address: "127.0.0.1", agent: AGENT_ID },
+    ],
   }
 }
 
@@ -108,6 +124,30 @@ describe("POST /api/agent/pings/container", () => {
   it("returns 403 when agent_id mismatches auth", async () => {
     const { POST } = await import("./route")
     const dto = { ...validDto(), agent_id: "other-agent" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for an unknown/unassigned key", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "unassigned-container" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to another agent", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "container-other" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to the same agent with a different monitor kind", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "host-1" }
     const res = await POST(makeRequest(dto, authHeaders()))
     expect(res.status).toBe(403)
     expect(insertCallCount).toBe(0)

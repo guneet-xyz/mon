@@ -2,6 +2,8 @@ import { describe, expect, it, mock } from "bun:test"
 
 import type { GithubCheckRunDTO, GithubPingDTO } from "@mon/contracts"
 import type { Db } from "@mon/db"
+import { eq } from "@mon/db/drizzle"
+import { githubCheckRun } from "@mon/db/schema"
 
 import { insertGithubCheckRun, insertGithubPing } from "./github"
 
@@ -43,29 +45,55 @@ const pingDto: GithubPingDTO = {
   error: null,
 }
 
-function makeUpsertDb(storedPingId: string): Db {
-  return {
+function makeUpsertDb(rows: { pingId: string }[]) {
+  const onConflictDoUpdate = mock((_config: unknown) => ({
+    returning: mock(async () => rows),
+  }))
+  const db = {
     insert: mock(() => ({
       values: mock(() => ({
-        onConflictDoUpdate: mock(() => ({
-          returning: mock(async () => [{ pingId: storedPingId }]),
-        })),
+        onConflictDoUpdate,
       })),
     })),
   } as unknown as Db
+  return { db, onConflictDoUpdate }
 }
 
 describe("insertGithubCheckRun", () => {
   it("returns deduplicated: false when the run is new", async () => {
-    const db = makeUpsertDb(checkRunDto.ping_id)
+    const { db, onConflictDoUpdate } = makeUpsertDb([
+      { pingId: checkRunDto.ping_id },
+    ])
     const result = await insertGithubCheckRun(checkRunDto, { db })
     expect(result).toEqual({ ok: true, deduplicated: false })
+    expect(onConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: githubCheckRun.id,
+        setWhere: eq(githubCheckRun.agentId, checkRunDto.agent_id),
+      }),
+    )
   })
 
-  it("returns deduplicated: true when the run was already stored", async () => {
-    const db = makeUpsertDb("earlier-ping-id")
+  it("returns deduplicated: true when the run was already stored by the same agent", async () => {
+    const { db } = makeUpsertDb([{ pingId: "earlier-ping-id" }])
     const result = await insertGithubCheckRun(checkRunDto, { db })
     expect(result).toEqual({ ok: true, deduplicated: true })
+  })
+
+  it("returns deduplicated: true without throwing when a conflict is owned by another agent", async () => {
+    const { db, onConflictDoUpdate } = makeUpsertDb([])
+    const otherAgentDto: GithubCheckRunDTO = {
+      ...checkRunDto,
+      agent_id: "agent-2",
+    }
+    const result = await insertGithubCheckRun(otherAgentDto, { db })
+    expect(result).toEqual({ ok: true, deduplicated: true })
+    expect(onConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: githubCheckRun.id,
+        setWhere: eq(githubCheckRun.agentId, "agent-2"),
+      }),
+    )
   })
 })
 

@@ -18,7 +18,23 @@ function makeConfig() {
     agents: {
       [AGENT_ID]: { token_hash: hashToken(TOKEN) },
     },
-    tiles: [],
+    tiles: [
+      {
+        type: "website",
+        key: "website-1",
+        url: "https://example.com",
+        method: "GET",
+        agent: AGENT_ID,
+      },
+      {
+        type: "website",
+        key: "website-other",
+        url: "https://other.example.com",
+        method: "GET",
+        agent: "other-agent",
+      },
+      { type: "host", key: "host-1", address: "127.0.0.1", agent: AGENT_ID },
+    ],
   }
 }
 
@@ -109,6 +125,30 @@ describe("POST /api/agent/pings/website", () => {
   it("returns 403 when agent_id mismatches auth", async () => {
     const { POST } = await import("./route")
     const dto = { ...validDto(), agent_id: "other-agent" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for an unknown/unassigned key", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "unassigned-website" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to another agent", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "website-other" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to the same agent with a different monitor kind", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "host-1" }
     const res = await POST(makeRequest(dto, authHeaders()))
     expect(res.status).toBe(403)
     expect(insertCallCount).toBe(0)
