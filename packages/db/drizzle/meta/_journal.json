@@ -29,6 +29,13 @@
       "when": 1795239013457,
       "tag": "0003_notification_state",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797301846025,
+      "tag": "0004_ping_composite_indexes",
+      "breakpoints": true
     }
   ]
 }

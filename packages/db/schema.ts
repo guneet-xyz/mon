@@ -34,7 +34,9 @@ export const hostPings = createTable(
     latency: real("latency"),
     error: varchar("error", { length: 256 }),
   },
-  (t) => [index("hosts_key_idx").on(t.key)],
+  (t) => [
+    index("hosts_key_timestamp_idx").on(t.key, t.timestamp.desc().nullsFirst()),
+  ],
 )
 
 export const websitePings = createTable(
@@ -57,7 +59,12 @@ export const websitePings = createTable(
       withTimezone: true,
     }),
   },
-  (t) => [index("websites_key_idx").on(t.key)],
+  (t) => [
+    index("websites_key_timestamp_idx").on(
+      t.key,
+      t.timestamp.desc().nullsFirst(),
+    ),
+  ],
 )
 
 export const containerPings = createTable(
@@ -84,7 +91,12 @@ export const containerPings = createTable(
     memoryBytes: bigint("memory_bytes", { mode: "number" }),
     memoryLimitBytes: bigint("memory_limit_bytes", { mode: "number" }),
   },
-  (t) => [index("containers_key_idx").on(t.key)],
+  (t) => [
+    index("containers_key_timestamp_idx").on(
+      t.key,
+      t.timestamp.desc().nullsFirst(),
+    ),
+  ],
 )
 
 export type SystemDisk = { name: string; usedBytes: number; totalBytes: number }
@@ -107,7 +119,12 @@ export const systemPings = createTable(
     uptimeSeconds: integer("uptime_seconds"),
     disks: jsonb("disks").$type<SystemDisk[]>(),
   },
-  (t) => [index("system_pings_key_idx").on(t.key)],
+  (t) => [
+    index("system_pings_key_timestamp_idx").on(
+      t.key,
+      t.timestamp.desc().nullsFirst(),
+    ),
+  ],
 )
 
 export const ghCheckRunStatusEnum = pgEnum("gh_check_run_status", [
@@ -172,7 +189,10 @@ export const githubPings = createTable(
     error: varchar("error", { length: 256 }),
   },
   (t) => [
-    index("github_ping_key_idx").on(t.key),
+    index("github_ping_key_timestamp_idx").on(
+      t.key,
+      t.timestamp.desc().nullsFirst(),
+    ),
     index("github_ping_commit_hash_idx").on(t.commitHash),
     check(
       "github_ping_valid",
