@@ -13,6 +13,31 @@ import type {
   WebsitePingDTO,
 } from "@mon/contracts"
 
+export const REQUEST_TIMEOUT_MS = 15_000
+
+function skippedTileSummary(
+  tile: unknown,
+  issues: ReadonlyArray<{
+    path: readonly PropertyKey[]
+    code: string
+    message: string
+  }>,
+) {
+  const record =
+    tile !== null && typeof tile === "object"
+      ? (tile as Record<string, unknown>)
+      : null
+  return {
+    ...(record && typeof record.kind === "string" ? { kind: record.kind } : {}),
+    ...(record && typeof record.id === "string" ? { id: record.id } : {}),
+    issues: issues.map((issue) => ({
+      path: issue.path.map(String).join("."),
+      code: issue.code,
+      message: issue.message,
+    })),
+  }
+}
+
 // Jobs this agent does not understand (a newer website's job kinds, or an
 // invalid tile) are skipped, so one of them never stops the others.
 export function parseJobs(body: unknown): JobsResponse {
@@ -28,7 +53,11 @@ export function parseJobs(body: unknown): JobsResponse {
   for (const tile of body.tiles as unknown[]) {
     const result = JobTileSchema.safeParse(tile)
     if (result.success) tiles.push(result.data)
-    else console.warn("[agent] Skipping a job this agent cannot run:", tile)
+    else
+      console.warn(
+        "[agent] Skipping a job this agent cannot run:",
+        skippedTileSummary(tile, result.error.issues),
+      )
   }
   return { tiles }
 }
@@ -56,6 +85,7 @@ export class WebsiteApiClient {
     private readonly agentId: string,
     private readonly token: string,
     private readonly fetch: FetchFn = globalThis.fetch.bind(globalThis),
+    private readonly timeoutMs: number = REQUEST_TIMEOUT_MS,
   ) {}
 
   private headers() {
@@ -71,13 +101,20 @@ export class WebsiteApiClient {
     try {
       res = await this.fetch(`${this.baseUrl}/api/agent/jobs`, {
         headers: this.headers(),
+        signal: AbortSignal.timeout(this.timeoutMs),
       })
     } catch (e) {
       throw new UnreachableError(e)
     }
     if (res.status === 401) throw new UnauthorizedError()
     if (!res.ok) throw new UnreachableError(`HTTP ${res.status}`)
-    return parseJobs(await res.json())
+    let body: unknown
+    try {
+      body = await res.json()
+    } catch (e) {
+      throw new UnreachableError(e)
+    }
+    return parseJobs(body)
   }
 
   async pushHostPing(dto: HostPingDTO): Promise<IngestSuccessResponse> {
@@ -114,6 +151,7 @@ export class WebsiteApiClient {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.timeoutMs),
       })
     } catch (e) {
       throw new UnreachableError(e)
@@ -123,6 +161,12 @@ export class WebsiteApiClient {
     if (!res.ok && res.status !== 409) {
       throw new UnreachableError(`HTTP ${res.status}`)
     }
-    return IngestSuccessResponseSchema.parse(await res.json())
+    let data: unknown
+    try {
+      data = await res.json()
+    } catch (e) {
+      throw new UnreachableError(e)
+    }
+    return IngestSuccessResponseSchema.parse(data)
   }
 }

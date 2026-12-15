@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, mock } from "bun:test"
 
 import type { HostJobTile } from "@mon/contracts"
 
-import { pingHost } from "./host"
+import { PING_TIMEOUT_MS, pingHost } from "./host"
 
 describe("pingHost", () => {
   let mockExeca: any
@@ -114,6 +114,58 @@ describe("pingHost", () => {
 
     expect(result.kind).toBe("host")
     expect(result.error).toContain("command not found")
+    expect(result.latency_ms).toBeNull()
+  })
+
+  it("passes an explicit timeout option to execa", async () => {
+    mockExeca = mock(async () => ({
+      stdout: "time=12.3 ms",
+      exitCode: 0,
+      timedOut: false,
+    }))
+
+    await pingHost(tile, {
+      execa: mockExeca,
+      agentId: "test-agent",
+    })
+
+    expect(mockExeca).toHaveBeenCalledWith("ping", ["-c", "1", "example.com"], {
+      reject: false,
+      timeout: PING_TIMEOUT_MS,
+    })
+  })
+
+  it("returns DTO with timeout error when execa reports timedOut=true", async () => {
+    mockExeca = mock(async () => ({
+      stdout: "",
+      exitCode: undefined,
+      timedOut: true,
+    }))
+
+    const result = await pingHost(tile, {
+      execa: mockExeca,
+      agentId: "test-agent",
+    })
+
+    expect(result.kind).toBe("host")
+    expect(result.error).toBe("timeout")
+    expect(result.latency_ms).toBeNull()
+  })
+
+  it("returns DTO with timeout error when execa rejects with a timeout error", async () => {
+    mockExeca = mock(async () => {
+      throw Object.assign(new Error("Command timed out after 15000ms"), {
+        timedOut: true,
+      })
+    })
+
+    const result = await pingHost(tile, {
+      execa: mockExeca,
+      agentId: "test-agent",
+    })
+
+    expect(result.kind).toBe("host")
+    expect(result.error).toBe("timeout")
     expect(result.latency_ms).toBeNull()
   })
 })
