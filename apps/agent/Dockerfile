@@ -18,6 +18,10 @@ WORKDIR /src/apps/agent
 RUN bun run build
 
 FROM oven/bun:1-alpine AS base
-RUN apk add curl docker iputils-ping
-COPY --from=install /src/apps/agent/dist/agent.cjs /app/agent.cjs
+RUN apk add --no-cache iputils-ping \
+  && mkdir -p /app \
+  && chown bun:bun /app
+COPY --from=install --chown=bun:bun /src/apps/agent/dist/agent.cjs /app/agent.cjs
+WORKDIR /app
+USER bun
 ENTRYPOINT [ "bun", "/app/agent.cjs" ]

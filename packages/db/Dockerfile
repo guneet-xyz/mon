@@ -20,14 +20,16 @@ RUN bun install --frozen-lockfile
 COPY packages/db /src/packages/db
 
 FROM oven/bun:1-alpine AS base
+RUN mkdir -p /app && chown bun:bun /app
 WORKDIR /app
 
 # Carry the resolved workspace tree as-is. Bun's workspace symlinks live in
 # /src/node_modules → packages/*, so we keep the same layout under /app.
-COPY --from=install /src/node_modules /app/node_modules
-COPY --from=install /src/packages /app/packages
-COPY --from=install /src/package.json /app/package.json
+COPY --from=install --chown=bun:bun /src/node_modules /app/node_modules
+COPY --from=install --chown=bun:bun /src/packages /app/packages
+COPY --from=install --chown=bun:bun /src/package.json /app/package.json
 
 WORKDIR /app/packages/db
+USER bun
 
 ENTRYPOINT ["bunx", "drizzle-kit", "migrate"]

@@ -244,6 +244,11 @@ The agent needs no config file and no database access. Container tiles need the 
 
 **migrator** needs only `DATABASE_URL`. The **docs** site needs no runtime env vars (`PORT` and `HOSTNAME` work as for the website).
 
+All four images run as the non-root `bun` user (`UID 1000`, `GID 1000`):
+
+- **Config and secret files** (`CONFIG_PATH`, `AGENT_TOKEN_FILE`, `NTFY_*_FILE`, `WEBHOOK_URL_FILE`) must be readable by UID 1000 (for example, mode `0644` for `config.toml` inside a `0755` directory, or owned by `1000:1000`). If you rely on the website auto-creating an empty `config.toml` on first boot, the mounted config directory must be writable by UID 1000.
+- **Docker socket access** (only needed by the `agent` for `container` tiles): prefer pointing `docker_socket` at a read-only Docker API proxy. If mounting `/var/run/docker.sock` directly, grant the host `docker` group's GID via `group_add: ["<docker-gid>"]` (check `stat -c '%g' /var/run/docker.sock`), or set an explicit `user:` override only if your host socket requires it.
+
 ### Example Compose file
 
 ```yaml
@@ -296,6 +301,11 @@ services:
       AGENT_ID: default
       AGENT_TOKEN_FILE: /run/secrets/agent_token
     secrets: [agent_token]
+    # Only for container tiles against the host socket (prefer a read-only
+    # Docker API proxy where possible). Replace 999 with the host docker GID:
+    # stat -c '%g' /var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-999}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro # only for container tiles
     restart: unless-stopped
@@ -313,7 +323,8 @@ Put your usual reverse proxy and TLS in front of the website. Agents on other ne
 Notes on the config mount:
 
 - Mount the directory rather than the file. Editors and deploy tools often replace the file, and a single-file bind mount keeps showing the old one.
-- If `CONFIG_PATH` doesn't exist, the website creates an empty config there on first boot, which needs a writable mount. Mount an existing config if you mount read-only.
+- Because the website runs as UID 1000 (`bun`), ensure `config.toml` is readable by UID 1000 (for example `0644` in a `0755` directory) when mounted read-only.
+- If `CONFIG_PATH` doesn't exist, the website creates an empty config there on first boot, which needs a mount writable by UID 1000. Mount an existing config if you mount read-only.
 
 ### Migrations
 

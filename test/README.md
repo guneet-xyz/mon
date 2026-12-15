@@ -5,16 +5,21 @@ locally via docker compose.
 
 ## Run
 
+All mon images run as the non-root `bun` user (UID 1000, GID 1000).
+
 From the **repo root**:
 
 ```bash
 mkdir -p test/data/config
 cp test/config.toml.example test/data/config/config.toml
-docker compose -f test/compose.yml up --build
+chmod 644 test/data/config/config.toml
+DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose -f test/compose.yml up --build
 ```
 
 - Website: http://localhost:5000
 - Postgres is only reachable inside the stack (`postgres://mon:mon@postgres:5432/mon`); it publishes no port.
+- `test/data/config/config.toml` must be readable by UID 1000 (`0644`). If you omit the file and rely on the website creating an empty config on first run, `test/data/config` must be writable by UID 1000.
+- `DOCKER_GID` adds the host `docker` group to the non-root agent container so it can poll `container` tiles over `/var/run/docker.sock` (defaults to `999` if unset). If your host's Docker socket is not group-accessible (for example, `root:root` mode `0660`), point `docker_socket` at a read-only Docker API proxy instead, or set an explicit `user:` override on the `agent` service if required locally.
 
 The website reads `test/data/config/config.toml`. Edit it while the stack runs; the agent picks up its new job list on its next poll, no restart needed.
 
