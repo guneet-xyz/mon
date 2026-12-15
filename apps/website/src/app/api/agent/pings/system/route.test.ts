@@ -21,6 +21,13 @@ function makeConfig() {
     tiles: [
       { type: "agent", key: "agent-self", agent: AGENT_ID, disks: [] },
       { type: "agent", key: "agent-other", agent: "other-agent", disks: [] },
+      {
+        type: "website",
+        key: "site-1",
+        url: "https://example.com",
+        method: "GET",
+        agent: AGENT_ID,
+      },
     ],
   }
 }
@@ -90,11 +97,20 @@ describe("POST /api/agent/pings/system", () => {
     expect(insertCallCount).toBe(0)
   })
 
-  it("returns 403 for a key that is not an agent tile", async () => {
+  it("returns 403 for an unknown/unassigned key", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validDto(), key: "unassigned-agent" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to the same agent with a different monitor kind", async () => {
     const { POST } = await import("./route")
     const dto = { ...validDto(), key: "site-1" }
     const res = await POST(makeRequest(dto, authHeaders()))
     expect(res.status).toBe(403)
+    expect(insertCallCount).toBe(0)
   })
 
   it("returns 401 on missing auth", async () => {

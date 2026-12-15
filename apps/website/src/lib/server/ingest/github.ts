@@ -1,5 +1,6 @@
 import type { GithubCheckRunDTO, GithubPingDTO } from "@mon/contracts"
 import type { Db } from "@mon/db"
+import { eq } from "@mon/db/drizzle"
 import { githubCheckRun, githubPings } from "@mon/db/schema"
 
 import { db as defaultDb } from "@/lib/server/db"
@@ -7,6 +8,11 @@ import { db as defaultDb } from "@/lib/server/db"
 // Check runs are keyed by GitHub's id. A run is reported on every poll while
 // its status changes (queued → in_progress → completed), so later reports
 // update the stored row instead of being rejected by the unique id.
+// Updates are restricted to rows owned by the reporting agent so a compromised
+// agent cannot overwrite check runs belonging to another agent's repository.
+// If an existing row belongs to a different agent (including after a tile is
+// reassigned to another agent), the update is skipped as a no-op and treated
+// as deduplicated so the existing row stays intact without breaking polling.
 export async function insertGithubCheckRun(
   dto: GithubCheckRunDTO,
   deps: { db?: Db } = {},
@@ -28,7 +34,11 @@ export async function insertGithubCheckRun(
       id: dto.id,
       ...fields,
     })
-    .onConflictDoUpdate({ target: githubCheckRun.id, set: fields })
+    .onConflictDoUpdate({
+      target: githubCheckRun.id,
+      set: fields,
+      setWhere: eq(githubCheckRun.agentId, dto.agent_id),
+    })
     .returning({ pingId: githubCheckRun.pingId })
   return { ok: true, deduplicated: rows[0]?.pingId !== dto.ping_id }
 }

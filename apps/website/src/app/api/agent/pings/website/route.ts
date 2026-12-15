@@ -3,6 +3,7 @@ import { ZodError } from "zod"
 import { WebsitePingDTOSchema, type WebsitePingDTO } from "@mon/contracts"
 
 import { verifyBearerToken } from "@/lib/server/agent-auth"
+import { isAuthorizedForTilePing } from "@/lib/server/agent-authz"
 import { getCachedConfig } from "@/lib/server/config-cache"
 import { insertWebsitePing } from "@/lib/server/ingest/website"
 
@@ -34,7 +35,7 @@ export async function POST(request: Request): Promise<Response> {
     throw e
   }
 
-  if (dto.agent_id !== auth.agentId) {
+  if (!isAuthorizedForTilePing(config, auth.agentId, "website", dto)) {
     return new Response(null, { status: 403 })
   }
 

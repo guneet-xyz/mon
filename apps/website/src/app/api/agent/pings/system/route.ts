@@ -1,9 +1,9 @@
 import { ZodError } from "zod"
 
-import { getAgentAssignments } from "@mon/config/schema"
 import { SystemPingDTOSchema, type SystemPingDTO } from "@mon/contracts"
 
 import { verifyBearerToken } from "@/lib/server/agent-auth"
+import { isAuthorizedForTilePing } from "@/lib/server/agent-authz"
 import { getCachedConfig } from "@/lib/server/config-cache"
 import { insertSystemPing } from "@/lib/server/ingest/system"
 
@@ -36,10 +36,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   // An agent reports only its own machine: the tile must be assigned to it.
-  const assigned = getAgentAssignments(config, auth.agentId).some(
-    (tile) => tile.type === "agent" && tile.key === dto.key,
-  )
-  if (dto.agent_id !== auth.agentId || !assigned) {
+  if (!isAuthorizedForTilePing(config, auth.agentId, "agent", dto)) {
     return new Response(null, { status: 403 })
   }
 

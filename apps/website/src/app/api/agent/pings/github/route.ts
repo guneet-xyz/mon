@@ -3,6 +3,7 @@ import { z, ZodError } from "zod"
 import { GithubCheckRunDTOSchema, GithubPingDTOSchema } from "@mon/contracts"
 
 import { verifyBearerToken } from "@/lib/server/agent-auth"
+import { isAuthorizedForTilePing } from "@/lib/server/agent-authz"
 import { getCachedConfig } from "@/lib/server/config-cache"
 import {
   insertGithubCheckRun,
@@ -39,7 +40,7 @@ export async function POST(request: Request): Promise<Response> {
     throw e
   }
 
-  if (dto.agent_id !== auth.agentId) {
+  if (!isAuthorizedForTilePing(config, auth.agentId, "github", dto)) {
     return new Response(null, { status: 403 })
   }
 

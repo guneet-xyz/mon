@@ -18,7 +18,21 @@ function makeConfig() {
     agents: {
       [AGENT_ID]: { token_hash: hashToken(TOKEN) },
     },
-    tiles: [],
+    tiles: [
+      {
+        type: "github",
+        key: "github-1",
+        repo: "owner/repo",
+        agent: AGENT_ID,
+      },
+      {
+        type: "github",
+        key: "github-other",
+        repo: "owner/other-repo",
+        agent: "other-agent",
+      },
+      { type: "host", key: "host-1", address: "127.0.0.1", agent: AGENT_ID },
+    ],
   }
 }
 
@@ -136,6 +150,54 @@ describe("POST /api/agent/pings/github", () => {
     const res = await POST(makeRequest(dto, authHeaders()))
     expect(res.status).toBe(403)
     expect(insertGithubPingCallCount).toBe(0)
+  })
+
+  it("returns 403 for an unknown/unassigned key on github_ping", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validGithubPingDto(), key: "unassigned-github" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertGithubPingCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to another agent on github_ping", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validGithubPingDto(), key: "github-other" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertGithubPingCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to the same agent with a different monitor kind on github_ping", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validGithubPingDto(), key: "host-1" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertGithubPingCallCount).toBe(0)
+  })
+
+  it("returns 403 for an unknown/unassigned key on github_check_run", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validGithubCheckRunDto(), key: "unassigned-github" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertGithubCheckRunCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to another agent on github_check_run", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validGithubCheckRunDto(), key: "github-other" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertGithubCheckRunCallCount).toBe(0)
+  })
+
+  it("returns 403 for a key assigned to the same agent with a different monitor kind on github_check_run", async () => {
+    const { POST } = await import("./route")
+    const dto = { ...validGithubCheckRunDto(), key: "host-1" }
+    const res = await POST(makeRequest(dto, authHeaders()))
+    expect(res.status).toBe(403)
+    expect(insertGithubCheckRunCallCount).toBe(0)
   })
 
   it("returns ok + deduplicated:false on first insert", async () => {
