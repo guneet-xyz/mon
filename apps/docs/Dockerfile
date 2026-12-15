@@ -19,10 +19,13 @@ RUN SKIP_ENV_VALIDATION=1 bun run build
 
 FROM oven/bun:1
 
-COPY --from=build /src/apps/docs/.next/standalone /app
-COPY --from=build /src/apps/docs/.next/static /app/apps/docs/.next/static
-# COPY --from=build /src/apps/docs/public /app/apps/docs/public
+RUN mkdir -p /app/apps/docs/.next/cache \
+  && chown -R bun:bun /app
+COPY --from=build --chown=bun:bun /src/apps/docs/.next/standalone /app
+COPY --from=build --chown=bun:bun /src/apps/docs/.next/static /app/apps/docs/.next/static
+# COPY --from=build --chown=bun:bun /src/apps/docs/public /app/apps/docs/public
 
 EXPOSE 3000
 WORKDIR /app
+USER bun
 ENTRYPOINT [ "bun", "run", "apps/docs/server.js" ]

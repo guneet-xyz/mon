@@ -11,7 +11,12 @@
 #
 # Bind mounts (all under test/data, gitignored):
 #   ./data/postgres   -> /var/lib/postgresql/data
-#   ./data/config     -> /etc/mon  (config.toml; auto-created empty by website on first run)
+#   ./data/config     -> /etc/mon  (config.toml; readable by UID 1000 / `bun`)
+#
+# All mon images run as non-root user `bun` (UID 1000, GID 1000).
+# For container tiles against the host Docker socket, pass the host docker
+# group GID via DOCKER_GID (or use a read-only Docker API proxy):
+#   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose -f test/compose.yml up --build
 #
 # AGENT_TOKEN below is a dev-only token. Its sha256 must match the
 # `token_hash` of the `default` agent in config.toml when you add tiles.
@@ -77,8 +82,12 @@ services:
       AGENT_ID: default
       AGENT_TOKEN: devdevdevdevdevdevdevdevdevdevdevdev
       AGENT_POLL_INTERVAL_SECONDS: "60"
+    # Add the host docker group GID so non-root `bun` (UID 1000) can read the
+    # mounted socket. Prefer a read-only Docker API proxy in production.
+    group_add:
+      - "${DOCKER_GID:-999}"
     volumes:
       # mount docker socket so container tiles can be polled from host
-      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       - website

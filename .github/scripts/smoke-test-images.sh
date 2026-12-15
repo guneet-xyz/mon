@@ -6,9 +6,11 @@
 # WEBSITE_IMAGE, AGENT_IMAGE, DOCS_IMAGE and MIGRATOR_IMAGE.
 #
 # Starts a throwaway PostgreSQL, runs the migrator against it (twice, to check
-# it is idempotent), starts the website with a config that assigns one website
-# tile to a throwaway agent, and waits until the agent's ping reaches the
-# database through the website. Then checks that docs serves its pages.
+# it is idempotent), starts the website with a config that assigns website and
+# host tiles to a throwaway agent, and waits until the agent's pings reach the
+# database through the website. Also checks that all images run as non-root,
+# that the agent can ping as non-root without bundling curl or docker, and that
+# docs serves its pages.
 # Everything uses generated, throwaway credentials and the host network.
 set -euo pipefail
 
@@ -76,8 +78,21 @@ docker rm --force "${CONTAINERS[@]}" >/dev/null 2>&1 || true
 for image in "$WEBSITE_IMAGE" "$AGENT_IMAGE" "$DOCS_IMAGE" "$MIGRATOR_IMAGE"; do
   platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
   [ "$platform" = "linux/$arch" ] || fail "$image is $platform, expected linux/$arch"
-  echo "ok: $image is $platform"
+  uid=$(docker run --rm --entrypoint id "$image" -u)
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] || fail "$image runs as root or returned unexpected uid: '$uid'"
+  echo "ok: $image is $platform (uid $uid)"
 done
+
+for cmd in curl docker; do
+  if docker run --rm --entrypoint sh "$AGENT_IMAGE" -c "command -v $cmd" >/dev/null 2>&1; then
+    fail "$AGENT_IMAGE unexpectedly bundles $cmd"
+  fi
+done
+echo "ok: $AGENT_IMAGE does not bundle curl or docker"
+
+docker run --rm --entrypoint ping "$AGENT_IMAGE" -c 1 127.0.0.1 >/dev/null ||
+  fail "$AGENT_IMAGE cannot run ping as non-root"
+echo "ok: $AGENT_IMAGE can ping 127.0.0.1 as non-root"
 
 echo "--- PostgreSQL"
 docker run --detach --name mon-smoke-db --network host \
@@ -112,6 +127,14 @@ name = "Smoke website"
 url = "$WEBSITE_URL/"
 agent = "$agent_id"
 interval_seconds = 5
+
+[[tiles]]
+type = "host"
+key = "smoke-host"
+name = "Smoke host"
+address = "127.0.0.1"
+agent = "$agent_id"
+interval_seconds = 5
 EOF
 chmod 755 "$config_dir"
 chmod 644 "$config_dir/config.toml"
@@ -131,7 +154,8 @@ status=$(curl --silent --output /dev/null --write-out '%{http_code}' "$WEBSITE_U
 jobs=$(curl --fail --silent --show-error \
   --header "Authorization: Bearer $agent_token" --header "X-Agent-Id: $agent_id" \
   "$WEBSITE_URL/api/agent/jobs")
-grep -q '"smoke-website"' <<<"$jobs" || fail "/api/agent/jobs did not assign the smoke tile: $jobs"
+grep -q '"smoke-website"' <<<"$jobs" || fail "/api/agent/jobs did not assign the smoke website tile: $jobs"
+grep -q '"smoke-host"' <<<"$jobs" || fail "/api/agent/jobs did not assign the smoke host tile: $jobs"
 echo "ok: website agent API authenticates and assigns jobs"
 
 echo "--- agent"
@@ -142,10 +166,14 @@ docker run --detach --name mon-smoke-agent --network host \
   --env AGENT_TOKEN="$agent_token" \
   --env AGENT_POLL_INTERVAL_SECONDS=5 \
   "$AGENT_IMAGE" >/dev/null
-ping_recorded() {
+website_ping_recorded() {
   [ "$(sql "SELECT count(*) FROM mon_website_ping WHERE key = 'smoke-website' AND agent_id = '$agent_id' AND error IS NULL")" -gt 0 ]
 }
-wait_for "successful agent ping stored through the website" 90 ping_recorded
+host_ping_recorded() {
+  [ "$(sql "SELECT count(*) FROM mon_host_ping WHERE key = 'smoke-host' AND agent_id = '$agent_id' AND error IS NULL")" -gt 0 ]
+}
+wait_for "successful agent website ping stored through the website" 90 website_ping_recorded
+wait_for "successful agent host ping stored through the website" 90 host_ping_recorded
 is_running mon-smoke-agent || fail "agent exited"
 echo "ok: agent is still running"
 
