@@ -129,25 +129,41 @@ test("github success — check runs and per-run pings stored, UI shows them, no 
     process.stderr.write(`[agent:err] ${d}`),
   )
 
-  // Wait for two polls so repeated check-run ids are exercised too.
-  let pingCount = 0
+  // Wait for two complete polls (both check runs recorded under the same poll
+  // timestamp) so repeated check-run ids are exercised before checking the UI.
+  let completePolls = 0
   const deadline = Date.now() + 90_000
   while (Date.now() < deadline) {
     try {
       const rows = await sql<{ count: number }[]>`
-        SELECT COUNT(*)::int AS count FROM mon_github_ping
-        WHERE key = 'hello-world-ok' AND error IS NULL AND check_run_id IS NOT NULL`
-      pingCount = rows[0]?.count ?? 0
-      if (pingCount >= 4) break
+        SELECT COUNT(*)::int AS count FROM (
+          SELECT timestamp FROM mon_github_ping
+          WHERE key = 'hello-world-ok'
+            AND error IS NULL
+            AND check_run_id IN (7001, 7002)
+          GROUP BY timestamp
+          HAVING COUNT(DISTINCT check_run_id) = 2
+        ) complete_polls`
+      completePolls = rows[0]?.count ?? 0
+      if (completePolls >= 2) break
     } catch {
       // table may briefly be unavailable mid-startup; retry
     }
-    await new Promise((r) => setTimeout(r, 2000))
+    await new Promise((r) => setTimeout(r, 1000))
   }
   expect(
-    pingCount,
-    "Expected one ping per check run on two polls",
-  ).toBeGreaterThanOrEqual(4)
+    completePolls,
+    "Expected two complete polls covering both check runs",
+  ).toBeGreaterThanOrEqual(2)
+
+  // Stop the agent once the two polls have landed so background polling does
+  // not compete with page navigation and networkidle assertions.
+  const exited = new Promise<void>((resolveExit) => {
+    agentProcess?.once("exit", () => resolveExit())
+  })
+  agentProcess.kill("SIGTERM")
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))])
+  agentProcess = null
 
   const runs = await sql<{ id: number; name: string }[]>`
     SELECT id::int AS id, name FROM mon_github_check_run
@@ -184,7 +200,4 @@ test("github success — check runs and per-run pings stored, UI shows them, no 
   const bodies = (await Promise.all(responseBodies)).join("\n")
   expect(bodies).not.toContain("ghp_fixture")
   expect(bodies).not.toContain(E2E_TOKEN_HASH)
-
-  agentProcess.kill("SIGTERM")
-  agentProcess = null
 })
