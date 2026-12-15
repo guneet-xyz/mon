@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.2](https://github.com/guneet-xyz/mon/compare/v0.11.1...v0.11.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **agent:** enforce request/ping timeouts and redact skipped job logs ([#99](https://github.com/guneet-xyz/mon/issues/99)) ([8cbde59](https://github.com/guneet-xyz/mon/commit/8cbde5914fb8d7525004510045476b0498b767b6))
+* **docker:** run all images as non-root and trim agent packages ([#96](https://github.com/guneet-xyz/mon/issues/96)) ([cfea90a](https://github.com/guneet-xyz/mon/commit/cfea90aeb0db746e472ed03bf3780f6ddc546c7f))
+* **test:** clean up test DB volumes and stabilize github-success E2E ([#100](https://github.com/guneet-xyz/mon/issues/100)) ([8c51180](https://github.com/guneet-xyz/mon/commit/8c511807aa3eb9c46af9dc141db13697733b2c4e)), closes [#83](https://github.com/guneet-xyz/mon/issues/83)
+* **website:** enforce agent tile-assignment authz on all ping ingest endpoints ([#98](https://github.com/guneet-xyz/mon/issues/98)) ([7690b01](https://github.com/guneet-xyz/mon/commit/7690b01e6f1bd94fdcdecec902b812269a974991)), closes [#89](https://github.com/guneet-xyz/mon/issues/89)
+
+
+### Performance Improvements
+
+* **db:** add composite (key, timestamp) indexes on all ping tables ([#101](https://github.com/guneet-xyz/mon/issues/101)) ([cc6d869](https://github.com/guneet-xyz/mon/commit/cc6d8695d707248782f99aea187c6a00a8d8be45))
+* **website:** aggregate 30d history in SQL and deduplicate monitor/notification queries ([#102](https://github.com/guneet-xyz/mon/issues/102)) ([6aa02aa](https://github.com/guneet-xyz/mon/commit/6aa02aa010da70c37796e9be3c0edabcc8f85ecf))
+
 ## [0.11.1](https://github.com/guneet-xyz/mon/compare/v0.11.0...v0.11.1) (2026-12-10)
 
 
