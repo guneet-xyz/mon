@@ -193,6 +193,11 @@ export const githubPings = createTable(
       t.key,
       t.timestamp.desc().nullsFirst(),
     ),
+    index("github_ping_key_commit_timestamp_idx").on(
+      t.key,
+      t.commitHash,
+      t.timestamp.desc().nullsFirst(),
+    ),
     index("github_ping_commit_hash_idx").on(t.commitHash),
     check(
       "github_ping_valid",

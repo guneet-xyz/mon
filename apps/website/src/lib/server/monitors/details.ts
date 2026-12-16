@@ -1,9 +1,7 @@
 import type { MonitorTile } from "@mon/config/schema"
-import { and, asc, desc, eq, gte, isNotNull, sql } from "@mon/db/drizzle"
+import { and, asc, desc, eq, gte, isNotNull } from "@mon/db/drizzle"
 import {
   containerPings,
-  githubCheckRun,
-  githubPings,
   hostPings,
   systemPings,
   websitePings,
@@ -12,6 +10,7 @@ import {
 import { db } from "@/lib/server/db"
 import { diskLabel } from "@/lib/tile-state"
 
+import { getLatestGithubPingAndRuns } from "./github"
 import type { LatestCheck } from "./status"
 
 export const CERT_WARNING_DAYS = 14
@@ -190,89 +189,18 @@ export async function getLatestCheckAndDetails(
   }
 
   // GitHub: fetch the latest ping and its commit's latest check run per name
-  // in a single query. When the latest ping is an error (commit_hash IS NULL),
-  // the LEFT JOIN still returns that ping with no check runs.
-  const latestPing = db.$with("latest_ping").as(
-    db
-      .select({
-        timestamp: githubPings.timestamp,
-        error: githubPings.error,
-        commitHash: githubPings.commitHash,
-      })
-      .from(githubPings)
-      .where(eq(githubPings.key, key))
-      .orderBy(desc(githubPings.timestamp))
-      .limit(1),
-  )
-
-  const latestByName = db.$with("latest_by_name").as(
-    db
-      .select({
-        name: githubCheckRun.name,
-        commitHash: latestPing.commitHash,
-        latestTimestamp: sql<Date>`max(${githubPings.timestamp})`.as(
-          "latest_timestamp",
-        ),
-      })
-      .from(githubPings)
-      .innerJoin(latestPing, eq(githubPings.commitHash, latestPing.commitHash))
-      .innerJoin(githubCheckRun, eq(githubCheckRun.id, githubPings.checkRunId))
-      .where(eq(githubPings.key, key))
-      .groupBy(githubCheckRun.name, latestPing.commitHash),
-  )
-
-  const latestRuns = db.$with("latest_runs").as(
-    db
-      .selectDistinct({
-        id: githubCheckRun.id,
-        name: githubCheckRun.name,
-        status: githubCheckRun.status,
-        conclusion: githubCheckRun.conclusion,
-      })
-      .from(githubPings)
-      .innerJoin(githubCheckRun, eq(githubCheckRun.id, githubPings.checkRunId))
-      .innerJoin(
-        latestByName,
-        and(
-          eq(githubCheckRun.name, latestByName.name),
-          eq(githubPings.commitHash, latestByName.commitHash),
-          eq(githubPings.timestamp, latestByName.latestTimestamp),
-        ),
-      )
-      .where(eq(githubPings.key, key)),
-  )
-
-  const rows = await db
-    .with(latestPing, latestByName, latestRuns)
-    .select({
-      timestamp: latestPing.timestamp,
-      error: latestPing.error,
-      name: latestRuns.name,
-      status: latestRuns.status,
-      conclusion: latestRuns.conclusion,
-    })
-    .from(latestPing)
-    .leftJoin(latestRuns, sql`true`)
-    .orderBy(asc(latestRuns.name), asc(latestRuns.id))
-
-  const first = rows[0]
+  // in a single bounded query. When the latest ping is an error
+  // (commit_hash IS NULL), runs is empty while lastCheck preserves the error.
+  const { lastCheck, runs } = await getLatestGithubPingAndRuns(key)
   return {
-    lastCheck: first
-      ? { timestamp: new Date(first.timestamp), error: first.error }
-      : null,
+    lastCheck,
     details: {
       type,
-      checks: rows.flatMap((row) =>
-        row.name !== null && row.status !== null
-          ? [
-              {
-                name: row.name,
-                status: row.status,
-                conclusion: row.conclusion,
-              },
-            ]
-          : [],
-      ),
+      checks: runs.map((run) => ({
+        name: run.name,
+        status: run.status,
+        conclusion: run.conclusion,
+      })),
     },
   }
 }
