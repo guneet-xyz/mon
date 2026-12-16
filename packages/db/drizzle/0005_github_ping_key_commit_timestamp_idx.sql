@@ -1,0 +1,1 @@
+CREATE INDEX "github_ping_key_commit_timestamp_idx" ON "mon_github_ping" USING btree ("key","commit_hash","timestamp" DESC NULLS FIRST);
