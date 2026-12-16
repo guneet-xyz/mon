@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.3](https://github.com/guneet-xyz/mon/compare/v0.11.2...v0.11.3) (2026-12-16)
+
+
+### Performance Improvements
+
+* **website:** bound mon_github_ping scans in GitHub latest-runs queries ([#104](https://github.com/guneet-xyz/mon/issues/104)) ([b620f1f](https://github.com/guneet-xyz/mon/commit/b620f1f7fa026aa0d1013d05a308b2f7e5139b0c)), closes [#103](https://github.com/guneet-xyz/mon/issues/103)
+
 ## [0.11.2](https://github.com/guneet-xyz/mon/compare/v0.11.1...v0.11.2) (2026-12-15)
 
 
