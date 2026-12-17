@@ -385,9 +385,24 @@ describe("github latest-runs bounded query semantics", () => {
       const state = await details.getLatestCheckAndDetails("github", key)
       expect(state.details).toEqual({
         type: "github",
+        commitHash: key === "gh-partial" ? "sha-partial" : "sha-long-int",
         checks: [
-          { name: "build", status: "completed", conclusion: "success" },
-          { name: "test", status: "completed", conclusion: "failure" },
+          {
+            name: "build",
+            status: "completed",
+            conclusion: "success",
+            detailsUrl: "https://github.com/owner/repo/runs/1001",
+            startedAt: atSeconds(-120),
+            completedAt: atSeconds(-60),
+          },
+          {
+            name: "test",
+            status: "completed",
+            conclusion: "failure",
+            detailsUrl: "https://github.com/owner/repo/runs/1002",
+            startedAt: atSeconds(-120),
+            completedAt: atSeconds(-60),
+          },
         ],
       })
     }
@@ -410,9 +425,24 @@ describe("github latest-runs bounded query semantics", () => {
       const state = await details.getLatestCheckAndDetails("github", key)
       expect(state.details).toEqual({
         type: "github",
+        commitHash: key === "gh-rerun" ? "sha-rerun" : "sha-rerun-p",
         checks: [
-          { name: "build", status: "completed", conclusion: "success" },
-          { name: "test", status: "completed", conclusion: "success" },
+          {
+            name: "build",
+            status: "completed",
+            conclusion: "success",
+            detailsUrl: "https://github.com/owner/repo/runs/1001",
+            startedAt: atSeconds(-120),
+            completedAt: atSeconds(-60),
+          },
+          {
+            name: "test",
+            status: "completed",
+            conclusion: "success",
+            detailsUrl: "https://github.com/owner/repo/runs/2002",
+            startedAt: atSeconds(10),
+            completedAt: atSeconds(50),
+          },
         ],
       })
     }
@@ -430,7 +460,7 @@ describe("github latest-runs bounded query semantics", () => {
         timestamp: atSeconds(60),
         error: "GitHub API request failed with status 503",
       },
-      details: { type: "github", checks: [] },
+      details: { type: "github", commitHash: null, checks: [] },
     })
   })
 
@@ -451,9 +481,24 @@ describe("github latest-runs bounded query semantics", () => {
     })
     expect(state.details).toEqual({
       type: "github",
+      commitHash: "sha-rec",
       checks: [
-        { name: "build", status: "completed", conclusion: "success" },
-        { name: "test", status: "completed", conclusion: "failure" },
+        {
+          name: "build",
+          status: "completed",
+          conclusion: "success",
+          detailsUrl: "https://github.com/owner/repo/runs/1001",
+          startedAt: atSeconds(-120),
+          completedAt: atSeconds(-60),
+        },
+        {
+          name: "test",
+          status: "completed",
+          conclusion: "failure",
+          detailsUrl: "https://github.com/owner/repo/runs/1002",
+          startedAt: atSeconds(-120),
+          completedAt: atSeconds(-60),
+        },
       ],
     })
   })
@@ -471,7 +516,17 @@ describe("github latest-runs bounded query semantics", () => {
     )
     expect(state.details).toEqual({
       type: "github",
-      checks: [{ name: "build", status: "in_progress", conclusion: null }],
+      commitHash: "sha-v2",
+      checks: [
+        {
+          name: "build",
+          status: "in_progress",
+          conclusion: null,
+          detailsUrl: "https://github.com/owner/repo/runs/3001",
+          startedAt: atSeconds(100),
+          completedAt: null,
+        },
+      ],
     })
   })
 
@@ -481,7 +536,7 @@ describe("github latest-runs bounded query semantics", () => {
       await details.getLatestCheckAndDetails("github", "gh-empty"),
     ).toEqual({
       lastCheck: null,
-      details: { type: "github", checks: [] },
+      details: { type: "github", commitHash: null, checks: [] },
     })
   })
 
@@ -556,7 +611,11 @@ describe("github latest-runs bounded query plans", () => {
       "gh-perf-error",
     )
     expect(state.lastCheck?.error).toBe("GitHub API 503")
-    expect(state.details).toEqual({ type: "github", checks: [] })
+    expect(state.details).toEqual({
+      type: "github",
+      commitHash: null,
+      checks: [],
+    })
 
     const nodes = await explainQuery("gh-perf-error")
     const pingScans = nodes.filter(

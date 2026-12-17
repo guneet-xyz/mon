@@ -21,6 +21,15 @@ export { CERT_WARNING_DAYS, USAGE_WARNING_PERCENT }
 const DAY_MS = 24 * 60 * 60 * 1000
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "action_required"])
 
+export type GithubCheckRunSummary = {
+  name: string
+  status: string
+  conclusion: string | null
+  detailsUrl: string | null
+  startedAt: Date | null
+  completedAt: Date | null
+}
+
 export type MonitorDetails =
   | { type: "host"; latency: number | null }
   | {
@@ -58,12 +67,9 @@ export type MonitorDetails =
     }
   | {
       type: "github"
+      commitHash: string | null
       // The check runs on the latest commit, by name.
-      checks: Array<{
-        name: string
-        status: string
-        conclusion: string | null
-      }>
+      checks: GithubCheckRunSummary[]
     }
 
 export type LatestCheckAndDetails = {
@@ -194,15 +200,19 @@ export async function getLatestCheckAndDetails(
   // GitHub: fetch the latest ping and its commit's latest check run per name
   // in a single bounded query. When the latest ping is an error
   // (commit_hash IS NULL), runs is empty while lastCheck preserves the error.
-  const { lastCheck, runs } = await getLatestGithubPingAndRuns(key)
+  const { lastCheck, commitHash, runs } = await getLatestGithubPingAndRuns(key)
   return {
     lastCheck,
     details: {
       type,
+      commitHash,
       checks: runs.map((run) => ({
         name: run.name,
         status: run.status,
         conclusion: run.conclusion,
+        detailsUrl: run.detailsUrl,
+        startedAt: run.startedAt ? new Date(run.startedAt) : null,
+        completedAt: run.completedAt ? new Date(run.completedAt) : null,
       })),
     },
   }
@@ -238,6 +248,7 @@ export function monitorWarnings(
   if (details.type === "container") {
     if (details.health === "unhealthy") warnings.push("Health check failing")
     if (details.state === "restarting") warnings.push("Restarting")
+    if (details.oomKilled) warnings.push("Killed: out of memory")
     if (details.restarts24h)
       warnings.push(
         `Restarted ${details.restarts24h} ${details.restarts24h === 1 ? "time" : "times"} in 24 h`,

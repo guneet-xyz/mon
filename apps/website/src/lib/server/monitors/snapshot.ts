@@ -36,7 +36,11 @@ import {
   type Tone,
 } from "@/lib/tile-state"
 
-import { monitorWarnings, type MonitorDetails } from "./details"
+import {
+  monitorWarnings,
+  type GithubCheckRunSummary,
+  type MonitorDetails,
+} from "./details"
 import { isStale, statusFromCheck } from "./index"
 import { groupStatus, type LatestCheck, type MonitorStatus } from "./status"
 
@@ -81,6 +85,21 @@ export type BoardSnapshot = {
   // Keyed by group `key` (groups have unique keys enforced by ConfigSchema).
   groups: Record<string, GroupTileInfo>
   generatedAt: string
+}
+
+export const MONITOR_TYPES = [
+  "host",
+  "website",
+  "container",
+  "agent",
+  "github",
+] as const
+
+export function isMonitorType(value: unknown): value is MonitorTile["type"] {
+  return (
+    typeof value === "string" &&
+    (MONITOR_TYPES as readonly string[]).includes(value)
+  )
 }
 
 export function monitorSnapshotKey(
@@ -158,9 +177,13 @@ type GithubRow = {
   key: string
   timestamp: Date | string
   error: string | null
+  commit_hash: string | null
   run_name: string | null
   run_status: string | null
   run_conclusion: string | null
+  run_details_url: string | null
+  run_started_at: Date | string | null
+  run_completed_at: Date | string | null
 }
 
 export function buildBatchedHostQuery(keys: string[]) {
@@ -371,9 +394,13 @@ export function buildBatchedGithubQuery(keys: string[]) {
       pw.key as key,
       pw.timestamp as timestamp,
       pw.error as error,
+      pw.commit_hash as commit_hash,
       r.name as run_name,
       r.status as run_status,
-      r.conclusion as run_conclusion
+      r.conclusion as run_conclusion,
+      r.details_url as run_details_url,
+      r.started_at as run_started_at,
+      r.completed_at as run_completed_at
     from poll_window as pw
     left join latest_run_ids as lr
       on lr.key = pw.key
@@ -425,7 +452,8 @@ async function fetchAgentRows(keys: string[]): Promise<Map<string, AgentRow>> {
 
 type GithubCheckData = {
   lastCheck: LatestCheck
-  checks: Array<{ name: string; status: string; conclusion: string | null }>
+  commitHash: string | null
+  checks: GithubCheckRunSummary[]
 }
 
 async function fetchGithubRows(
@@ -439,6 +467,7 @@ async function fetchGithubRows(
     if (!entry) {
       entry = {
         lastCheck: { timestamp: new Date(row.timestamp), error: row.error },
+        commitHash: row.commit_hash,
         checks: [],
       }
       byKey.set(row.key, entry)
@@ -448,6 +477,11 @@ async function fetchGithubRows(
         name: row.run_name,
         status: row.run_status,
         conclusion: row.run_conclusion,
+        detailsUrl: row.run_details_url,
+        startedAt: row.run_started_at ? new Date(row.run_started_at) : null,
+        completedAt: row.run_completed_at
+          ? new Date(row.run_completed_at)
+          : null,
       })
     }
   }
@@ -476,7 +510,7 @@ function buildMonitorState(
 // monitors and groups reachable on the public board are queried and returned.
 // Ungrouped `hidden = true` monitors (e.g. alert-only) and unreachable
 // `hidden = true` groups are excluded from DB queries and BoardSnapshot.
-function collectReachableBoardTiles(config: Config): {
+export function collectReachableBoardTiles(config: Config): {
   monitors: MonitorTile[]
   groups: GroupTile[]
 } {
@@ -510,6 +544,16 @@ function collectReachableBoardTiles(config: Config): {
     monitors: [...reachableMonitors.values()],
     groups: [...reachableGroups.values()],
   }
+}
+
+export function findReachableMonitor<T extends MonitorTile["type"]>(
+  config: Config,
+  type: T,
+  key: string,
+): Extract<MonitorTile, { type: T }> | undefined {
+  const { monitors } = collectReachableBoardTiles(config)
+  return monitors.find((tile) => tile.type === type && tile.key === key) as
+    Extract<MonitorTile, { type: T }> | undefined
 }
 
 function computeGroupRollups(
@@ -717,6 +761,7 @@ export async function buildBoardSnapshot(
         entry?.lastCheck ?? null,
         {
           type: "github",
+          commitHash: entry?.commitHash ?? null,
           checks: entry?.checks ?? [],
         },
         now,

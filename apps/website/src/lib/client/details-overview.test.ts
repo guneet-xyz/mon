@@ -12,6 +12,7 @@ import {
   formatCheckedAge,
   formatInlineMetrics,
   formatUpdatedAge,
+  getMonitorGroupContext,
 } from "./details-overview"
 
 const NOW = new Date("2026-12-17T12:00:00.000Z")
@@ -135,9 +136,24 @@ function makeSnapshot(): BoardSnapshot {
       stale: true,
       details: {
         type: "github",
+        commitHash: "a".repeat(40),
         checks: [
-          { name: "build", status: "completed", conclusion: "success" },
-          { name: "e2e", status: "completed", conclusion: "failure" },
+          {
+            name: "build",
+            status: "completed",
+            conclusion: "success",
+            detailsUrl: null,
+            startedAt: null,
+            completedAt: null,
+          },
+          {
+            name: "e2e",
+            status: "completed",
+            conclusion: "failure",
+            detailsUrl: null,
+            startedAt: null,
+            completedAt: null,
+          },
         ],
       },
       warnings: ["Check e2e failed"],
@@ -440,9 +456,24 @@ describe("formatInlineMetrics", () => {
       formatInlineMetrics(
         {
           type: "github",
+          commitHash: "a".repeat(40),
           checks: [
-            { name: "build", status: "completed", conclusion: "success" },
-            { name: "lint", status: "completed", conclusion: "success" },
+            {
+              name: "build",
+              status: "completed",
+              conclusion: "success",
+              detailsUrl: null,
+              startedAt: null,
+              completedAt: null,
+            },
+            {
+              name: "lint",
+              status: "completed",
+              conclusion: "success",
+              detailsUrl: null,
+              startedAt: null,
+              completedAt: null,
+            },
           ],
         },
         NOW,
@@ -453,9 +484,24 @@ describe("formatInlineMetrics", () => {
       formatInlineMetrics(
         {
           type: "github",
+          commitHash: "b".repeat(40),
           checks: [
-            { name: "build", status: "completed", conclusion: "success" },
-            { name: "e2e", status: "completed", conclusion: "failure" },
+            {
+              name: "build",
+              status: "completed",
+              conclusion: "success",
+              detailsUrl: null,
+              startedAt: null,
+              completedAt: null,
+            },
+            {
+              name: "e2e",
+              status: "completed",
+              conclusion: "failure",
+              detailsUrl: null,
+              startedAt: null,
+              completedAt: null,
+            },
           ],
         },
         NOW,
@@ -510,5 +556,27 @@ describe("fleetHealthPill & relative time formatting", () => {
     expect(formatUpdatedAge(new Date(NOW.getTime() - 18_000), NOW)).toBe(
       "Updated 18s ago",
     )
+  })
+
+  test("resolves monitor group breadcrumbs and same-group siblings", () => {
+    const snapshot = makeSnapshot()
+    const webCtx = getMonitorGroupContext(snapshot, "website", "site-down")
+    expect(webCtx.primaryGroup).toEqual({
+      key: "grp-web",
+      name: "Websites",
+      path: "Websites",
+    })
+    expect(webCtx.siblings.map((s) => `${s.type}:${s.key}:${s.tone}`)).toEqual([
+      "website:site-down:down",
+      "website:site-cert:warning",
+    ])
+
+    const nestedCtx = getMonitorGroupContext(snapshot, "container", "ctr-cache")
+    expect(nestedCtx.primaryGroup?.path).toBe("Services / Cache Tier")
+    expect(nestedCtx.siblings).toHaveLength(1)
+
+    const ungroupedCtx = getMonitorGroupContext(snapshot, "host", "host-router")
+    expect(ungroupedCtx.primaryGroup).toBeNull()
+    expect(ungroupedCtx.siblings).toEqual([])
   })
 })

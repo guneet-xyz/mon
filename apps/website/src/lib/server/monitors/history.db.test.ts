@@ -20,12 +20,14 @@ import {
 import { createTestDb, type TestDb } from "@mon/test-utils"
 
 import type * as Monitors from "."
+import type * as Detail from "./detail"
 import type * as Details from "./details"
 import type * as History from "./history"
 import type * as State from "./state"
 
 let testDb: TestDb
 let history: typeof History
+let detail: typeof Detail
 let details: typeof Details
 let monitors: typeof Monitors
 let state: typeof State
@@ -38,6 +40,7 @@ beforeAll(async () => {
   testDb = await createTestDb()
   await mock.module("@/lib/server/db", () => ({ db: testDb.db }))
   history = await import("./history")
+  detail = await import("./detail")
   details = await import("./details")
   monitors = await import(".")
   state = await import("./state")
@@ -577,5 +580,400 @@ describe("getMonitorState unified single-query lookup", () => {
       lastCheck: { timestamp: at(8), error: null },
       details: { type: "container", restartCount: 5, restarts24h: 2 },
     })
+  })
+})
+
+describe("monitor detail page SQL queries (unlocked telemetry, ribbon, recent checks, range isolation)", () => {
+  it("computes bounded SQL latency min / avg / p95 / max for host and website", async () => {
+    const hostStats = await history.getLatencyStats("host", "h", "24h", now)
+    expect(hostStats).not.toBeNull()
+    expect(hostStats?.count).toBe(4)
+    expect(hostStats?.min).toBe(10)
+    expect(hostStats?.avg).toBeCloseTo(25)
+    // percentile_cont(0.95) on [10, 20, 30, 40] = 30 + 0.85 * 10 = 38.5
+    expect(hostStats?.p95).toBeCloseTo(38.5)
+    expect(hostStats?.max).toBe(40)
+
+    const websiteStats = await history.getLatencyStats(
+      "website",
+      "w",
+      "24h",
+      now,
+    )
+    expect(websiteStats).toMatchObject({
+      count: 2,
+      min: 100,
+      avg: 110,
+      max: 120,
+    })
+    expect(
+      await history.getLatencyStats("host", "missing", "24h", now),
+    ).toBeNull()
+  })
+
+  it("computes website HTTP status-code breakdown over selected range", async () => {
+    await testDb.db.insert(websitePings).values([
+      { key: "w-status", timestamp: at(10), latency: 50, statusCode: 200 },
+      { key: "w-status", timestamp: at(9), latency: 55, statusCode: 200 },
+      { key: "w-status", timestamp: at(8), latency: 60, statusCode: 302 },
+      {
+        key: "w-status",
+        timestamp: at(7),
+        latency: null,
+        statusCode: 404,
+        error: "HTTP 404",
+      },
+      {
+        key: "w-status",
+        timestamp: at(6),
+        latency: null,
+        statusCode: 503,
+        error: "HTTP 503",
+      },
+      {
+        key: "w-status",
+        timestamp: at(5),
+        latency: null,
+        statusCode: null,
+        error: "DNS lookup failed",
+      },
+    ])
+
+    expect(
+      await history.getWebsiteStatusBreakdown("w-status", "24h", now),
+    ).toEqual([
+      { bucket: "200", count: 2 },
+      { bucket: "3xx", count: 1 },
+      { bucket: "4xx", count: 1 },
+      { bucket: "5xx", count: 1 },
+      { bucket: "errors", count: 1 },
+    ])
+    expect(
+      await history.getWebsiteStatusBreakdown("missing", "24h", now),
+    ).toEqual([])
+  })
+
+  it("builds 48/56/60-bucket uptime ribbons for regular monitors and silent agents", async () => {
+    const ribbon24h = await history.getUptimeRibbon("host", "h", "24h", 60, now)
+    expect(ribbon24h).toHaveLength(48)
+    // All 5 pings in the last 24h fall into the 11:30–12:00 bucket (4 up, 1 timeout).
+    const degraded = ribbon24h.filter((b) => b.status === "degraded")
+    expect(degraded).toHaveLength(1)
+    expect(degraded[0]).toMatchObject({ total: 5, up: 4, availability: 0.8 })
+    expect(ribbon24h.filter((b) => b.status === "no-data")).toHaveLength(47)
+
+    const ribbon7d = await history.getUptimeRibbon("host", "h", "7d", 60, now)
+    expect(ribbon7d).toHaveLength(56)
+    expect(ribbon7d.some((b) => b.status === "down")).toBe(true)
+
+    const ribbon30d = await history.getUptimeRibbon("host", "h", "30d", 60, now)
+    expect(ribbon30d).toHaveLength(60)
+
+    // Silent agent: 11:30..12:00 had a 10-min silence leaving 5/6 intervals up.
+    const agentRibbon = await history.getUptimeRibbon(
+      "agent",
+      "a",
+      "24h",
+      60,
+      now,
+    )
+    expect(agentRibbon).toHaveLength(48)
+    const agentDegraded = agentRibbon.filter((b) => b.status === "degraded")
+    expect(agentDegraded).toHaveLength(1)
+    expect(agentDegraded[0]!.availability).toBeCloseTo(5 / 6)
+
+    // Long agent poll intervals where expected === 0 inside a ribbon bucket:
+    // 1) intervalSeconds = 600 (subMs = 20m, partial sub-interval at bucket edge)
+    // 2) intervalSeconds = 1200 (subMs = 40m > 30m ribbon bucket on every 24h bucket)
+    await testDb.db.insert(systemPings).values([
+      // Bucket 10:00..10:30: all healthy
+      { key: "a-long-int", timestamp: at(110), cpuPercent: 10 },
+      // Bucket 10:30..11:00: mixed (1 ok, 1 error) -> degraded (50%)
+      { key: "a-long-int", timestamp: at(80), cpuPercent: 12 },
+      { key: "a-long-int", timestamp: at(70), error: "disk read failed" },
+      // Bucket 11:00..11:30: all failed -> down (0%)
+      { key: "a-long-int", timestamp: at(45), error: "agent error" },
+      // Bucket 11:30..12:00: healthy
+      { key: "a-long-int", timestamp: at(10), cpuPercent: 15 },
+    ])
+
+    const ribbon600 = await history.getUptimeRibbon(
+      "agent",
+      "a-long-int",
+      "24h",
+      600,
+      now,
+    )
+    expect(ribbon600).toHaveLength(48)
+    const bucket600 = (isoStart: string) =>
+      ribbon600.find((b) => b.start.toISOString() === isoStart)
+    // 10:00..10:30 (first report at 10:10 -> subStart 10:00, expected = 1) -> up
+    expect(bucket600("2026-11-13T10:00:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+    })
+    // 11:30..12:00 (currentSubStart = 12:00, effectiveEnd - effectiveStart = 30m,
+    // subMs = 20m -> expected = 1) -> up
+    expect(bucket600("2026-11-13T11:30:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+    })
+
+    // Historical partial sub-interval case with intervalSeconds = 600 (subMs = 20m):
+    // first report at 11:25 -> firstSubStart = 11:20;
+    // bucket 11:00..11:30 has effectiveStart = 11:20, effectiveEnd = 11:30 (10m < 20m) ->
+    // expected = 0 even though it's a historical bucket (< currentSubStart 12:00)!
+    // Must report "up" (not "down") for healthy pings, and bucket 12:00..12:30
+    // (in-progress, expected = 0) must also report "up".
+    await testDb.db.insert(systemPings).values([
+      {
+        key: "a-partial-600",
+        timestamp: new Date("2026-11-13T11:25:00.000Z"),
+        cpuPercent: 10,
+      },
+      {
+        key: "a-partial-600",
+        timestamp: new Date("2026-11-13T11:50:00.000Z"),
+        cpuPercent: 11,
+      },
+      {
+        key: "a-partial-600",
+        timestamp: new Date("2026-11-13T12:05:00.000Z"),
+        cpuPercent: 12,
+      },
+    ])
+    const ribbonPartial600 = await history.getUptimeRibbon(
+      "agent",
+      "a-partial-600",
+      "24h",
+      600,
+      new Date("2026-11-13T12:15:00.000Z"),
+    )
+    expect(
+      ribbonPartial600.find(
+        (b) => b.start.toISOString() === "2026-11-13T11:00:00.000Z",
+      ),
+    ).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+    expect(
+      ribbonPartial600.find(
+        (b) => b.start.toISOString() === "2026-11-13T12:00:00.000Z",
+      ),
+    ).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+
+    // intervalSeconds = 1200 (subMs = 40m > 30m bucket -> expected === 0 on EVERY 24h bucket!)
+    const ribbon1200 = await history.getUptimeRibbon(
+      "agent",
+      "a-long-int",
+      "24h",
+      1200,
+      now,
+    )
+    expect(ribbon1200).toHaveLength(48)
+    const bucket1200 = (isoStart: string) =>
+      ribbon1200.find((b) => b.start.toISOString() === isoStart)
+    expect(bucket1200("2026-11-13T10:00:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+    expect(bucket1200("2026-11-13T10:30:00.000Z")).toMatchObject({
+      status: "degraded",
+      availability: 0.5,
+      total: 2,
+      up: 1,
+    })
+    expect(bucket1200("2026-11-13T11:00:00.000Z")).toMatchObject({
+      status: "down",
+      availability: 0,
+      total: 1,
+      up: 0,
+    })
+    expect(bucket1200("2026-11-13T11:30:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+    // Bucket with no pings when expected === 0 stays no-data.
+    expect(bucket1200("2026-11-13T09:30:00.000Z")).toMatchObject({
+      status: "no-data",
+      availability: null,
+      total: 0,
+      up: 0,
+    })
+  })
+
+  it("returns bounded recent checks without leaking agent_id", async () => {
+    const hostChecks = await history.getRecentChecks("host", "h", 3)
+    expect(hostChecks).toHaveLength(3)
+    expect(hostChecks[0]).toEqual({
+      type: "host",
+      timestamp: at(2),
+      error: "timeout",
+      latency: null,
+    })
+    expect(hostChecks[1]).toEqual({
+      type: "host",
+      timestamp: at(4),
+      error: null,
+      latency: 40,
+    })
+    expect(JSON.stringify(hostChecks)).not.toContain("agentId")
+    expect(JSON.stringify(hostChecks)).not.toContain("agent_id")
+
+    const ghChecks = await history.getRecentChecks("github", "gh-ok", 10)
+    expect(ghChecks).toEqual([
+      {
+        type: "github",
+        timestamp: at(1),
+        error: null,
+        commitHash: "abc123",
+        totalChecks: 2,
+        passedChecks: 1,
+        failedChecks: 1,
+        runningChecks: 0,
+      },
+    ])
+  })
+
+  it("detects agent reboots from uptime_seconds drops via SQL LAG", async () => {
+    await testDb.db.insert(systemPings).values([
+      { key: "a-reboot", timestamp: at(40), uptimeSeconds: 50_000 },
+      { key: "a-reboot", timestamp: at(30), uptimeSeconds: 50_600 },
+      // Reboot 1: uptime dropped from 50600 -> 120
+      { key: "a-reboot", timestamp: at(25), uptimeSeconds: 120 },
+      { key: "a-reboot", timestamp: at(15), uptimeSeconds: 720 },
+      // Reboot 2: uptime dropped from 720 -> 30
+      { key: "a-reboot", timestamp: at(5), uptimeSeconds: 30 },
+    ])
+
+    const reboots = await history.getAgentReboots("a-reboot", "24h", now)
+    expect(reboots).toEqual([
+      {
+        detectedAt: at(5),
+        previousUptimeSeconds: 720,
+        newUptimeSeconds: 30,
+      },
+      {
+        detectedAt: at(25),
+        previousUptimeSeconds: 50_600,
+        newUptimeSeconds: 120,
+      },
+    ])
+    expect(await history.getAgentReboots("a", "24h", now)).toEqual([])
+  })
+
+  it("aggregates GitHub recent commits and check run history over range", async () => {
+    await testDb.db.insert(githubCheckRun).values([
+      {
+        id: 8901,
+        name: "build",
+        status: "completed",
+        conclusion: "success",
+        detailsUrl: "https://github.com/owner/repo/runs/8901",
+        startedAt: at(35),
+        completedAt: at(33),
+      },
+      {
+        id: 8902,
+        name: "test",
+        status: "in_progress",
+        conclusion: null,
+        detailsUrl: "https://github.com/owner/repo/runs/8902",
+        startedAt: at(3),
+        completedAt: null,
+      },
+    ])
+    await testDb.db.insert(githubPings).values([
+      {
+        key: "gh-hist",
+        timestamp: at(30),
+        commitHash: "1111111aaa",
+        checkRunId: 8001,
+      },
+      {
+        key: "gh-hist",
+        timestamp: at(30),
+        commitHash: "1111111aaa",
+        checkRunId: 8002,
+      },
+      // Re-poll of same commit shouldn't double-count checks!
+      {
+        key: "gh-hist",
+        timestamp: at(25),
+        commitHash: "1111111aaa",
+        checkRunId: 8001,
+      },
+      {
+        key: "gh-hist",
+        timestamp: at(2),
+        commitHash: "2222222bbb",
+        checkRunId: 8901,
+      },
+      {
+        key: "gh-hist",
+        timestamp: at(2),
+        commitHash: "2222222bbb",
+        checkRunId: 8902,
+      },
+    ])
+
+    const commits = await history.getGithubCommitHistory("gh-hist", "24h", now)
+    expect(commits).toEqual([
+      {
+        commitHash: "2222222bbb",
+        latestTimestamp: at(2),
+        total: 2,
+        passed: 1,
+        failed: 0,
+        running: 1,
+        other: 0,
+      },
+      {
+        commitHash: "1111111aaa",
+        latestTimestamp: at(25),
+        total: 2,
+        passed: 1,
+        failed: 1,
+        running: 0,
+        other: 0,
+      },
+    ])
+  })
+
+  it("isolates range queries so switching ranges never re-queries uptime or firstCheck", async () => {
+    const spy = spyOn(testDb.db.$client, "unsafe")
+    try {
+      const rangeData = await detail.getMonitorRangeData(
+        "host",
+        "h",
+        "7d",
+        60,
+        now,
+      )
+      expect(rangeData.range).toBe("7d")
+      expect(rangeData.uptimeRibbon).toHaveLength(56)
+      expect(rangeData.latencyStats?.count).toBe(4)
+      // Host range query runs: getSeries (1) + getUptimeRibbon (1) +
+      // getFailureIncidents (1) + getLatencyStats (1) = 4 queries; never
+      // getUptime (total_24h/total_7d/total_30d) or getFirstCheck (min(timestamp)).
+      expect(spy.mock.calls.length).toBe(4)
+      const allSql = spy.mock.calls.map((call) => String(call[0])).join("\n")
+      expect(allSql).not.toContain("total_24h")
+      expect(allSql).not.toContain("total_30d")
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

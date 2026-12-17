@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
 import { ArrowRight, CircleHelp, CircleX, TriangleAlert } from "lucide-react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
 import { useState } from "react"
 
 import type { MonitorTile, PublicTile } from "@mon/config/schema"
@@ -24,6 +23,7 @@ import {
 } from "@/components/ui/dialog"
 import { formatBytes, formatLatency, formatPercent } from "@/lib/client/format"
 import { useMonitorTileInfo } from "@/lib/client/hooks/board-snapshot"
+import { monitorDetailHref } from "@/lib/client/monitor-link"
 import { monitorState } from "@/lib/client/monitor-state"
 import { monitorSummary, uptimeStats } from "@/lib/client/monitor-summary"
 import { getMonitorHistory } from "@/lib/server/actions/get-monitor-history"
@@ -157,7 +157,7 @@ export function MonitorDialog({
   const open = controlledOpen ?? uncontrolledOpen
   const setOpen = controlledOnOpenChange ?? setUncontrolledOpen
   const [range, setRange] = useState<HistoryRange>("24h")
-  const pathname = usePathname()
+  const detailHref = monitorDetailHref(type, dbKey)
 
   // Reads directly from the shared board snapshot — no per-tile or duplicate
   // fetch when mounting or opening the dialog.
@@ -173,6 +173,19 @@ export function MonitorDialog({
   const warnings = info?.warnings ?? []
   const series = history?.series ?? null
   const state = info ? monitorState(info, type, generatedAt) : null
+  const memoryReferenceValue =
+    info?.details.type === "container"
+      ? info.details.memoryLimit
+      : info?.details.type === "agent"
+        ? info.details.memoryTotal
+        : null
+  const memoryReferenceLine =
+    memoryReferenceValue && memoryReferenceValue > 0
+      ? {
+          value: memoryReferenceValue,
+          label: `${type === "container" ? "Limit" : "Total"} · ${formatBytes(memoryReferenceValue) ?? ""}`,
+        }
+      : null
   // Old values are labelled as such, not shown as current.
   const nowTitle =
     info?.stale && info.lastCheck
@@ -192,17 +205,15 @@ export function MonitorDialog({
           </DialogTitle>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <DialogDescription>{subtitle(config, type)}</DialogDescription>
-            {pathname !== "/details" ? (
-              <Link
-                href="/details"
-                data-testid="dialog-details-link"
-                onClick={() => setOpen(false)}
-                className="inline-flex items-center gap-1 rounded text-xs font-medium text-emerald-700 transition-colors outline-none hover:text-emerald-900 hover:underline focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400 dark:hover:text-emerald-300"
-              >
-                Details view
-                <ArrowRight aria-hidden className="size-3.5" />
-              </Link>
-            ) : null}
+            <Link
+              href={detailHref}
+              data-testid="dialog-details-link"
+              onClick={() => setOpen(false)}
+              className="inline-flex items-center gap-1 rounded text-xs font-medium text-emerald-700 transition-colors outline-none hover:text-emerald-900 hover:underline focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400 dark:hover:text-emerald-300"
+            >
+              Full details
+              <ArrowRight aria-hidden className="size-3.5" />
+            </Link>
           </div>
         </DialogHeader>
         <MonitorLink config={config} />
@@ -316,6 +327,7 @@ export function MonitorDialog({
                   label="Memory"
                   range={range}
                   format={formatBytes}
+                  referenceLine={memoryReferenceLine}
                 />
               </div>
             </Section>
@@ -343,6 +355,7 @@ export function MonitorDialog({
                   label="Memory"
                   range={range}
                   format={formatBytes}
+                  referenceLine={memoryReferenceLine}
                 />
               </div>
             </Section>
@@ -354,6 +367,7 @@ export function MonitorDialog({
                   label="Disk usage"
                   range={range}
                   format={formatPercent}
+                  showLegend
                 />
               </div>
             </Section>

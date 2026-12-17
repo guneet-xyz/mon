@@ -83,9 +83,32 @@ describe("monitorSummary", () => {
     })
   })
 
+  it("surfaces OOM kill and non-zero exit code even when container is running", () => {
+    const oomRunning = monitorSummary(
+      { ...container, state: "running", exitCode: 137, oomKilled: true },
+      now,
+    )
+    expect(oomRunning.at(-1)).toEqual({
+      label: "Last exit code",
+      value: "137",
+      detail: "killed: out of memory",
+    })
+
+    const nonZeroRunning = monitorSummary(
+      { ...container, state: "running", exitCode: 1, oomKilled: false },
+      now,
+    )
+    expect(nonZeroRunning.at(-1)).toEqual({
+      label: "Last exit code",
+      value: "1",
+    })
+  })
+
   it("leaves out values that were not recorded", () => {
     expect(monitorSummary({ type: "host", latency: null }, now)).toEqual([])
-    expect(monitorSummary({ type: "github", checks: [] }, now)).toEqual([])
+    expect(
+      monitorSummary({ type: "github", commitHash: null, checks: [] }, now),
+    ).toEqual([])
   })
 })
 

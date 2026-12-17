@@ -507,3 +507,58 @@ export function filterDetailsRows(
     return true
   })
 }
+
+export type SiblingMonitor = {
+  type: MonitorTile["type"]
+  key: string
+  name: string
+  status: MonitorStatus
+  warning: boolean
+  tone: Tone
+}
+
+export type MonitorGroupContext = {
+  breadcrumbs: MonitorGroupBadge[]
+  primaryGroup: MonitorGroupBadge | null
+  siblings: SiblingMonitor[]
+}
+
+// Resolves group breadcrumb path(s) and same-group sibling monitors for a
+// monitor detail page from the already-loaded BoardSnapshot.
+export function getMonitorGroupContext(
+  snapshot: BoardSnapshot,
+  type: MonitorTile["type"],
+  key: string,
+): MonitorGroupContext {
+  const { monitorBadges } = buildGroupHierarchy(snapshot.groups)
+  const monitorId = `${type}:${key}`
+  const breadcrumbs = monitorBadges.get(monitorId) ?? []
+  const primaryGroup = breadcrumbs[0] ?? null
+  if (!primaryGroup) {
+    return { breadcrumbs: [], primaryGroup: null, siblings: [] }
+  }
+
+  const group = snapshot.groups[primaryGroup.key]
+  if (!group) {
+    return { breadcrumbs, primaryGroup, siblings: [] }
+  }
+
+  const siblings: SiblingMonitor[] = []
+  for (const member of group.members) {
+    if (member.config.type === "group") continue
+    const memberId = `${member.config.type}:${member.config.key}`
+    const info = snapshot.monitors[memberId]
+    const status = info?.status ?? member.status
+    const warning = (info?.warnings.length ?? 0) > 0
+    siblings.push({
+      type: member.config.type,
+      key: member.config.key,
+      name: member.config.name ?? member.config.key,
+      status,
+      warning,
+      tone: toneOf(status, warning ? 1 : 0),
+    })
+  }
+
+  return { breadcrumbs, primaryGroup, siblings }
+}

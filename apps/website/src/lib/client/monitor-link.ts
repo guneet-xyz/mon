@@ -1,6 +1,38 @@
-import type { PublicMonitorTile } from "@mon/config/schema"
+import type { MonitorTile, PublicMonitorTile } from "@mon/config/schema"
 
 export type MonitorLink = { href: string; label: string }
+
+// Validates an external URL (optionally resolving relative paths against a base
+// URL) and allows only http: / https: protocols so untrusted DB values (such
+// as redirect_location or GitHub details_url) can never produce javascript: or
+// data: links.
+export function safeHttpUrl(
+  raw: string | null | undefined,
+  baseUrl?: string,
+): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  let url: URL
+  try {
+    url = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null
+  return url.href
+}
+
+export function monitorDetailHref(
+  type: MonitorTile["type"],
+  key: string,
+): string {
+  return `/monitors/${type}/${encodeURIComponent(key)}`
+}
+
+export function githubCommitUrl(repo: string, sha: string): string {
+  return `https://github.com/${repo}/commit/${encodeURIComponent(sha)}`
+}
 
 type Monitor<T extends PublicMonitorTile["type"]> = Extract<
   PublicMonitorTile,
@@ -17,15 +49,10 @@ export function monitorLink(
   config: LinkSource | undefined,
 ): MonitorLink | null {
   if (config?.type === "website") {
-    let url: URL
-    try {
-      url = new URL(config.url)
-    } catch {
-      return null
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null
+    const href = safeHttpUrl(config.url)
+    if (!href) return null
     return {
-      href: url.href,
+      href,
       label: config.url.replace(/^\w+:\/\//, "").replace(/\/$/, ""),
     }
   }

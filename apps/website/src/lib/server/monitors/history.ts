@@ -2,10 +2,12 @@ import type { MonitorTile } from "@mon/config/schema"
 import { sql } from "@mon/db/drizzle"
 import {
   containerPings,
+  githubCheckRun,
   githubPings,
   hostPings,
   systemPings,
   websitePings,
+  type SystemDisk,
 } from "@mon/db/schema"
 
 import { db } from "@/lib/server/db"
@@ -360,5 +362,694 @@ export async function getFailureIncidents(
     start: new Date(row.start),
     end: new Date(row.end),
     error: row.error,
+  }))
+}
+
+export const MAX_RECENT_CHECKS = 50
+export const MAX_COMMIT_HISTORY = 20
+export const MAX_REBOOTS = 20
+
+const RIBBON_CONFIG: Record<
+  HistoryRange,
+  { count: number; bucket: string; bucketMs: number }
+> = {
+  "24h": { count: 48, bucket: "30 minutes", bucketMs: 30 * 60_000 },
+  "7d": { count: 56, bucket: "3 hours", bucketMs: 3 * HOUR_MS },
+  "30d": { count: 60, bucket: "12 hours", bucketMs: 12 * HOUR_MS },
+}
+
+export type UptimeRibbonStatus = "up" | "degraded" | "down" | "no-data"
+
+export type UptimeRibbonBucket = {
+  start: Date
+  end: Date
+  status: UptimeRibbonStatus
+  availability: number | null
+  total: number
+  up: number
+}
+
+// Time-bucketed availability ribbon across the selected range (48–60 buckets).
+// Uses the composite (key, timestamp DESC NULLS FIRST) index on each table.
+export async function getUptimeRibbon(
+  type: MonitorTile["type"],
+  key: string,
+  range: HistoryRange,
+  intervalSeconds = 60,
+  now = new Date(),
+): Promise<UptimeRibbonBucket[]> {
+  const { count, bucket, bucketMs } = RIBBON_CONFIG[range]
+  const nowMs = now.getTime()
+  const lastBucketStart = nowMs - ((nowMs - BUCKET_ORIGIN_MS) % bucketMs)
+  const firstBucketStart = lastBucketStart - (count - 1) * bucketMs
+  const from = sql`${new Date(firstBucketStart).toISOString()}::timestamptz`
+  const until = sql`${now.toISOString()}::timestamptz`
+
+  if (type === "agent") {
+    const t = systemPings
+    const subMs = Math.max(5 * 60, 2 * intervalSeconds) * 1000
+    const subBucket = `${subMs / 1000} seconds`
+    const subBucketStart = (ms: number) =>
+      ms - ((ms - BUCKET_ORIGIN_MS) % subMs)
+    const currentSubStart = subBucketStart(nowMs)
+    const cutoff = sql`${new Date(currentSubStart).toISOString()}::timestamptz`
+
+    const [rows, [firstRow]] = await Promise.all([
+      db.execute<{
+        bucket: Date
+        total: number
+        ok_pings: number
+        seen_completed: number
+      }>(sql`
+        select
+          date_bin(${bucket}::interval, ${t.timestamp}, timestamp with time zone '2000-01-01') as bucket,
+          count(*)::int as total,
+          count(*) filter (where ${t.error} is null)::int as ok_pings,
+          count(distinct date_bin(${subBucket}::interval, ${t.timestamp}, timestamp with time zone '2000-01-01'))
+            filter (where ${t.error} is null and ${t.timestamp} < ${cutoff})::int as seen_completed
+        from ${t}
+        where ${t.key} = ${key}
+          and ${t.timestamp} >= ${from}
+          and ${t.timestamp} <= ${until}
+        group by 1
+        order by 1`),
+      db.execute<{ first: Date | null }>(sql`
+        select min(${t.timestamp}) as first
+        from ${t}
+        where ${t.key} = ${key}
+          and ${t.timestamp} >= ${from}
+          and ${t.timestamp} <= ${until}`),
+    ])
+
+    const byBucket = new Map(
+      rows.map((row) => [new Date(row.bucket).getTime(), row]),
+    )
+    const firstMs = firstRow?.first ? new Date(firstRow.first).getTime() : null
+    const firstSubStart = firstMs !== null ? subBucketStart(firstMs) : null
+
+    const result: UptimeRibbonBucket[] = []
+    for (let i = 0; i < count; i++) {
+      const bStart = firstBucketStart + i * bucketMs
+      const bEnd = Math.min(bStart + bucketMs, nowMs)
+      const row = byBucket.get(bStart)
+
+      if (firstSubStart === null || bStart + bucketMs <= firstSubStart) {
+        result.push({
+          start: new Date(bStart),
+          end: new Date(bEnd),
+          status: "no-data",
+          availability: null,
+          total: 0,
+          up: 0,
+        })
+        continue
+      }
+
+      const effectiveStart = Math.max(bStart, firstSubStart)
+      const effectiveEnd = Math.min(bStart + bucketMs, currentSubStart)
+      const expected =
+        effectiveEnd > effectiveStart
+          ? Math.floor((effectiveEnd - effectiveStart) / subMs)
+          : 0
+
+      if (expected === 0) {
+        if (row && row.total > 0) {
+          const availability = row.ok_pings / row.total
+          const status: UptimeRibbonStatus =
+            row.ok_pings === row.total
+              ? "up"
+              : row.ok_pings === 0
+                ? "down"
+                : "degraded"
+          result.push({
+            start: new Date(bStart),
+            end: new Date(bEnd),
+            status,
+            availability,
+            total: row.total,
+            up: row.ok_pings,
+          })
+        } else {
+          result.push({
+            start: new Date(bStart),
+            end: new Date(bEnd),
+            status: "no-data",
+            availability: null,
+            total: 0,
+            up: 0,
+          })
+        }
+        continue
+      }
+
+      const seen = Math.min(expected, row?.seen_completed ?? 0)
+      const availability = seen / expected
+      const status: UptimeRibbonStatus =
+        availability >= 1 ? "up" : availability <= 0 ? "down" : "degraded"
+      result.push({
+        start: new Date(bStart),
+        end: new Date(bEnd),
+        status,
+        availability,
+        total: expected,
+        up: seen,
+      })
+    }
+    return result
+  }
+
+  const t = TABLES[type]
+  const rows = await db.execute<{ bucket: Date; total: number; up: number }>(
+    sql`
+      select
+        date_bin(${bucket}::interval, ${t.timestamp}, timestamp with time zone '2000-01-01') as bucket,
+        count(*)::int as total,
+        count(*) filter (where ${t.error} is null)::int as up
+      from ${t}
+      where ${t.key} = ${key}
+        and ${t.timestamp} >= ${from}
+        and ${t.timestamp} <= ${until}
+      group by 1
+      order by 1`,
+  )
+  const byBucket = new Map(
+    rows.map((row) => [new Date(row.bucket).getTime(), row]),
+  )
+
+  const result: UptimeRibbonBucket[] = []
+  for (let i = 0; i < count; i++) {
+    const bStart = firstBucketStart + i * bucketMs
+    const bEnd = Math.min(bStart + bucketMs, nowMs)
+    const row = byBucket.get(bStart)
+    if (!row || row.total === 0) {
+      result.push({
+        start: new Date(bStart),
+        end: new Date(bEnd),
+        status: "no-data",
+        availability: null,
+        total: 0,
+        up: 0,
+      })
+      continue
+    }
+    const availability = row.up / row.total
+    const status: UptimeRibbonStatus =
+      row.up === row.total ? "up" : row.up === 0 ? "down" : "degraded"
+    result.push({
+      start: new Date(bStart),
+      end: new Date(bEnd),
+      status,
+      availability,
+      total: row.total,
+      up: row.up,
+    })
+  }
+  return result
+}
+
+export type LatencyStats = {
+  count: number
+  min: number
+  avg: number
+  p95: number
+  max: number
+}
+
+// Bounded SQL latency summary stats (min / avg / p95 / max) for host & website.
+export async function getLatencyStats(
+  type: "host" | "website",
+  key: string,
+  range: HistoryRange,
+  now = new Date(),
+): Promise<LatencyStats | null> {
+  const t = type === "host" ? hostPings : websitePings
+  const from = since(range, now)
+  const [row] = await db.execute<{
+    count: number
+    min: number | null
+    avg: number | null
+    p95: number | null
+    max: number | null
+  }>(sql`
+    select
+      count(${t.latency})::int as count,
+      min(${t.latency})::float8 as min,
+      avg(${t.latency})::float8 as avg,
+      percentile_cont(0.95) within group (order by ${t.latency})::float8 as p95,
+      max(${t.latency})::float8 as max
+    from ${t}
+    where ${t.key} = ${key}
+      and ${t.timestamp} >= ${from}
+      and ${t.latency} is not null`)
+  if (
+    !row ||
+    row.count === 0 ||
+    row.min === null ||
+    row.avg === null ||
+    row.p95 === null ||
+    row.max === null
+  ) {
+    return null
+  }
+  return {
+    count: row.count,
+    min: row.min,
+    avg: row.avg,
+    p95: row.p95,
+    max: row.max,
+  }
+}
+
+export type WebsiteStatusBucketKey =
+  "200" | "2xx" | "3xx" | "4xx" | "5xx" | "errors" | "ok"
+
+export type WebsiteStatusBucket = {
+  bucket: WebsiteStatusBucketKey
+  count: number
+}
+
+const STATUS_BUCKET_ORDER: WebsiteStatusBucketKey[] = [
+  "200",
+  "2xx",
+  "3xx",
+  "4xx",
+  "5xx",
+  "errors",
+  "ok",
+]
+
+// Compact HTTP status-code breakdown over the selected range.
+export async function getWebsiteStatusBreakdown(
+  key: string,
+  range: HistoryRange,
+  now = new Date(),
+): Promise<WebsiteStatusBucket[]> {
+  const t = websitePings
+  const from = since(range, now)
+  const rows = await db.execute<{
+    bucket: WebsiteStatusBucketKey
+    count: number
+  }>(sql`
+    select
+      case
+        when ${t.statusCode} = 200 and ${t.error} is null then '200'
+        when ${t.statusCode} between 201 and 299 and ${t.error} is null then '2xx'
+        when ${t.statusCode} between 300 and 399 and ${t.error} is null then '3xx'
+        when ${t.statusCode} between 400 and 499 then '4xx'
+        when ${t.statusCode} >= 500 then '5xx'
+        when ${t.error} is not null then 'errors'
+        else 'ok'
+      end as bucket,
+      count(*)::int as count
+    from ${t}
+    where ${t.key} = ${key} and ${t.timestamp} >= ${from}
+    group by 1`)
+
+  const counts = new Map(rows.map((row) => [row.bucket, row.count]))
+  return STATUS_BUCKET_ORDER.flatMap((bucket) => {
+    const count = counts.get(bucket) ?? 0
+    return count > 0 ? [{ bucket, count }] : []
+  })
+}
+
+export type AgentRebootEvent = {
+  detectedAt: Date
+  previousUptimeSeconds: number
+  newUptimeSeconds: number
+}
+
+// Detects machine reboots via drops in uptime_seconds using SQL LAG().
+export async function getAgentReboots(
+  key: string,
+  range: HistoryRange,
+  now = new Date(),
+  limit = MAX_REBOOTS,
+): Promise<AgentRebootEvent[]> {
+  const t = systemPings
+  const from = since(range, now)
+  const maxRows = Math.max(0, Math.floor(limit))
+  const rows = await db.execute<{
+    detected_at: Date
+    prev_uptime: number
+    new_uptime: number
+  }>(sql`
+    with ordered as (
+      select
+        ${t.timestamp} as ts,
+        ${t.uptimeSeconds} as uptime,
+        lag(${t.uptimeSeconds}) over (order by ${t.timestamp} asc, ${t.pingId} asc) as prev_uptime
+      from ${t}
+      where ${t.key} = ${key}
+        and ${t.timestamp} >= ${from}
+        and ${t.uptimeSeconds} is not null
+    )
+    select
+      ts as detected_at,
+      prev_uptime,
+      uptime as new_uptime
+    from ordered
+    where prev_uptime is not null
+      and uptime < prev_uptime
+    order by ts desc
+    limit ${maxRows}::int`)
+
+  return rows.map((row) => ({
+    detectedAt: new Date(row.detected_at),
+    previousUptimeSeconds: row.prev_uptime,
+    newUptimeSeconds: row.new_uptime,
+  }))
+}
+
+export type GithubCommitSummary = {
+  commitHash: string
+  latestTimestamp: Date
+  total: number
+  passed: number
+  failed: number
+  running: number
+  other: number
+}
+
+// Recent commits and their latest per-check-name run counts in the selected range.
+export async function getGithubCommitHistory(
+  key: string,
+  range: HistoryRange,
+  now = new Date(),
+  limit = MAX_COMMIT_HISTORY,
+): Promise<GithubCommitSummary[]> {
+  const from = since(range, now)
+  const maxRows = Math.max(0, Math.floor(limit))
+  const rows = await db.execute<{
+    commit_hash: string
+    latest_timestamp: Date
+    total: number
+    passed: number
+    failed: number
+    running: number
+    other: number
+  }>(sql`
+    with latest_per_check as (
+      select distinct on (p.commit_hash, r.name)
+        p.commit_hash,
+        p.timestamp as ts,
+        r.status,
+        r.conclusion
+      from ${githubPings} as p
+      inner join ${githubCheckRun} as r on r.id = p.check_run_id
+      where p.key = ${key}
+        and p.timestamp >= ${from}
+        and p.commit_hash is not null
+      order by p.commit_hash, r.name, p.timestamp desc, r.id desc
+    )
+    select
+      commit_hash,
+      max(ts) as latest_timestamp,
+      count(*)::int as total,
+      count(*) filter (
+        where status = 'completed' and conclusion in ('success', 'neutral', 'skipped')
+      )::int as passed,
+      count(*) filter (
+        where status = 'completed' and conclusion in ('failure', 'timed_out', 'action_required')
+      )::int as failed,
+      count(*) filter (where status <> 'completed')::int as running,
+      count(*) filter (
+        where status = 'completed'
+          and (conclusion is null or conclusion not in ('success', 'neutral', 'skipped', 'failure', 'timed_out', 'action_required'))
+      )::int as other
+    from latest_per_check
+    group by commit_hash
+    order by latest_timestamp desc
+    limit ${maxRows}::int`)
+
+  return rows.map((row) => ({
+    commitHash: row.commit_hash,
+    latestTimestamp: new Date(row.latest_timestamp),
+    total: row.total,
+    passed: row.passed,
+    failed: row.failed,
+    running: row.running,
+    other: row.other,
+  }))
+}
+
+export type RecentCheck =
+  | {
+      type: "host"
+      timestamp: Date
+      error: string | null
+      latency: number | null
+    }
+  | {
+      type: "website"
+      timestamp: Date
+      error: string | null
+      latency: number | null
+      statusCode: number | null
+      redirectLocation: string | null
+    }
+  | {
+      type: "container"
+      timestamp: Date
+      error: string | null
+      state: string | null
+      health: string | null
+      cpu: number | null
+      memory: number | null
+      memoryLimit: number | null
+      restartCount: number | null
+      exitCode: number | null
+      oomKilled: boolean | null
+    }
+  | {
+      type: "agent"
+      timestamp: Date
+      error: string | null
+      cpu: number | null
+      memory: number | null
+      memoryTotal: number | null
+      uptimeSeconds: number | null
+      worstDiskPercent: number | null
+      worstDiskName: string | null
+    }
+  | {
+      type: "github"
+      timestamp: Date
+      error: string | null
+      commitHash: string | null
+      totalChecks: number
+      passedChecks: number
+      failedChecks: number
+      runningChecks: number
+    }
+
+function toNumberOrNull(
+  value: string | number | null | undefined,
+): number | null {
+  if (value === null || value === undefined) return null
+  return typeof value === "number" ? value : Number(value)
+}
+
+// Bounded latest raw checks (ORDER BY timestamp DESC LIMIT N) using each
+// table's composite (key, timestamp DESC NULLS FIRST) index. Strictly omits
+// internal `agent_id` to preserve the public status-page privacy boundary.
+export async function getRecentChecks(
+  type: MonitorTile["type"],
+  key: string,
+  limit = MAX_RECENT_CHECKS,
+): Promise<RecentCheck[]> {
+  const maxRows = Math.max(0, Math.floor(limit))
+  if (maxRows === 0) return []
+
+  if (type === "host") {
+    const t = hostPings
+    const rows = await db.execute<{
+      timestamp: Date
+      error: string | null
+      latency: number | null
+    }>(sql`
+      select
+        ${t.timestamp} as timestamp,
+        ${t.error} as error,
+        ${t.latency} as latency
+      from ${t}
+      where ${t.key} = ${key}
+      order by ${t.timestamp} desc
+      limit ${maxRows}::int`)
+    return rows.map((row) => ({
+      type: "host",
+      timestamp: new Date(row.timestamp),
+      error: row.error,
+      latency: row.latency,
+    }))
+  }
+
+  if (type === "website") {
+    const t = websitePings
+    const rows = await db.execute<{
+      timestamp: Date
+      error: string | null
+      latency: number | null
+      status_code: number | null
+      redirect_location: string | null
+    }>(sql`
+      select
+        ${t.timestamp} as timestamp,
+        ${t.error} as error,
+        ${t.latency} as latency,
+        ${t.statusCode} as status_code,
+        ${t.redirectLocation} as redirect_location
+      from ${t}
+      where ${t.key} = ${key}
+      order by ${t.timestamp} desc
+      limit ${maxRows}::int`)
+    return rows.map((row) => ({
+      type: "website",
+      timestamp: new Date(row.timestamp),
+      error: row.error,
+      latency: row.latency,
+      statusCode: row.status_code,
+      redirectLocation: row.redirect_location,
+    }))
+  }
+
+  if (type === "container") {
+    const t = containerPings
+    const rows = await db.execute<{
+      timestamp: Date
+      error: string | null
+      state: string | null
+      health: string | null
+      cpu_percent: number | null
+      memory_bytes: string | number | null
+      memory_limit_bytes: string | number | null
+      restart_count: number | null
+      exit_code: number | null
+      oom_killed: boolean | null
+    }>(sql`
+      select
+        ${t.timestamp} as timestamp,
+        ${t.error} as error,
+        ${t.state} as state,
+        ${t.health} as health,
+        ${t.cpuPercent} as cpu_percent,
+        ${t.memoryBytes} as memory_bytes,
+        ${t.memoryLimitBytes} as memory_limit_bytes,
+        ${t.restartCount} as restart_count,
+        ${t.exitCode} as exit_code,
+        ${t.oomKilled} as oom_killed
+      from ${t}
+      where ${t.key} = ${key}
+      order by ${t.timestamp} desc
+      limit ${maxRows}::int`)
+    return rows.map((row) => ({
+      type: "container",
+      timestamp: new Date(row.timestamp),
+      error: row.error,
+      state: row.state,
+      health: row.health,
+      cpu: row.cpu_percent,
+      memory: toNumberOrNull(row.memory_bytes),
+      memoryLimit: toNumberOrNull(row.memory_limit_bytes),
+      restartCount: row.restart_count,
+      exitCode: row.exit_code,
+      oomKilled: row.oom_killed,
+    }))
+  }
+
+  if (type === "agent") {
+    const t = systemPings
+    const rows = await db.execute<{
+      timestamp: Date
+      error: string | null
+      cpu_percent: number | null
+      memory_bytes: string | number | null
+      memory_total_bytes: string | number | null
+      uptime_seconds: number | null
+      disks: SystemDisk[] | null
+    }>(sql`
+      select
+        ${t.timestamp} as timestamp,
+        ${t.error} as error,
+        ${t.cpuPercent} as cpu_percent,
+        ${t.memoryBytes} as memory_bytes,
+        ${t.memoryTotalBytes} as memory_total_bytes,
+        ${t.uptimeSeconds} as uptime_seconds,
+        ${t.disks} as disks
+      from ${t}
+      where ${t.key} = ${key}
+      order by ${t.timestamp} desc
+      limit ${maxRows}::int`)
+    return rows.map((row) => {
+      let worstDiskPercent: number | null = null
+      let worstDiskName: string | null = null
+      for (const disk of row.disks ?? []) {
+        const pct =
+          disk.totalBytes > 0 ? (disk.usedBytes / disk.totalBytes) * 100 : 0
+        if (worstDiskPercent === null || pct > worstDiskPercent) {
+          worstDiskPercent = pct
+          worstDiskName = disk.name
+        }
+      }
+      return {
+        type: "agent",
+        timestamp: new Date(row.timestamp),
+        error: row.error,
+        cpu: row.cpu_percent,
+        memory: toNumberOrNull(row.memory_bytes),
+        memoryTotal: toNumberOrNull(row.memory_total_bytes),
+        uptimeSeconds: row.uptime_seconds,
+        worstDiskPercent,
+        worstDiskName,
+      }
+    })
+  }
+
+  // GitHub: one poll inserts N rows (one per check run) with the same timestamp.
+  // Collapse recent distinct poll timestamps so each entry represents one poll.
+  const rows = await db.execute<{
+    timestamp: Date
+    error: string | null
+    commit_hash: string | null
+    total_checks: number
+    passed_checks: number
+    failed_checks: number
+    running_checks: number
+  }>(sql`
+    with recent_timestamps as (
+      select distinct ${githubPings.timestamp} as ts
+      from ${githubPings}
+      where ${githubPings.key} = ${key}
+      order by ${githubPings.timestamp} desc
+      limit ${maxRows}::int
+    )
+    select
+      p.timestamp as timestamp,
+      max(p.error) as error,
+      max(p.commit_hash) as commit_hash,
+      count(r.id)::int as total_checks,
+      count(r.id) filter (
+        where r.status = 'completed' and r.conclusion in ('success', 'neutral', 'skipped')
+      )::int as passed_checks,
+      count(r.id) filter (
+        where r.status = 'completed' and r.conclusion in ('failure', 'timed_out', 'action_required')
+      )::int as failed_checks,
+      count(r.id) filter (where r.status <> 'completed')::int as running_checks
+    from recent_timestamps as rt
+    inner join ${githubPings} as p
+      on p.key = ${key} and p.timestamp = rt.ts
+    left join ${githubCheckRun} as r
+      on r.id = p.check_run_id
+    group by p.timestamp
+    order by p.timestamp desc`)
+
+  return rows.map((row) => ({
+    type: "github",
+    timestamp: new Date(row.timestamp),
+    error: row.error,
+    commitHash: row.commit_hash,
+    totalChecks: row.total_checks,
+    passedChecks: row.passed_checks,
+    failedChecks: row.failed_checks,
+    runningChecks: row.running_checks,
   }))
 }

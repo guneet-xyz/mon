@@ -301,13 +301,16 @@ test.describe("Details mode: details chrome tile, DetailsNavbar, and /details ov
       await page.getByTestId("clear-filters").click()
       await expect(rows).toHaveCount(7)
 
-      // Clicking a row opens MonitorDialog (without "Details view" link since already on /details).
+      // Clicking a row navigates directly to /monitors/[type]/[key].
       await rows.nth(0).click()
-      await expect(page.getByRole("dialog")).toBeVisible()
-      await expect(page.getByRole("dialog")).toContainText("Outage Portal")
-      await expect(page.getByTestId("dialog-details-link")).toHaveCount(0)
-      await page.keyboard.press("Escape")
-      await expect(page.getByRole("dialog")).toHaveCount(0)
+      await page.waitForURL("**/monitors/website/det-site-down")
+      await expect(page.getByTestId("monitor-hero")).toContainText(
+        "Outage Portal",
+      )
+      await expect(page.getByTestId("uptime-ribbon")).toBeVisible()
+      await page.getByTestId("back-to-details").click()
+      await page.waitForURL("**/details")
+      await expect(page.getByTestId("details-table")).toBeVisible()
 
       // Manual refresh picks up a fresh ping atomically.
       await sql`insert into mon_host_ping (key, agent_id, timestamp, latency, error)
@@ -325,13 +328,18 @@ test.describe("Details mode: details chrome tile, DetailsNavbar, and /details ov
       await expect(page.locator("[data-loading]")).toHaveCount(0)
       await expect(page.getByText("Redis Cache").first()).toBeVisible()
 
-      // Open a monitor dialog on / and use the "Details view" bridge link -> /details.
+      // Open a monitor dialog on / and use the "Full details" bridge link -> /monitors/[type]/[key].
       await page.getByText("Primary Site").first().click()
       await expect(page.getByRole("dialog")).toBeVisible()
-      await expect(page.getByTestId("dialog-details-link")).toBeVisible()
+      await expect(page.getByTestId("dialog-details-link")).toContainText(
+        "Full details",
+      )
       await page.getByTestId("dialog-details-link").click()
-      await page.waitForURL("**/details")
+      await page.waitForURL("**/monitors/website/det-site-ok")
       await expect(page.getByTestId("details-navbar")).toBeVisible()
+      await expect(page.getByTestId("monitor-hero")).toContainText(
+        "Primary Site",
+      )
 
       expect(consoleErrors).toEqual([])
       expect(pageErrors).toEqual([])

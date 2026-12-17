@@ -8,13 +8,14 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useMemo, useState } from "react"
 
 import type { MonitorTile } from "@mon/config/schema"
 
 import { ConfigErrorBanner } from "@/app/_components/config-error-banner"
 import { DetailsNavbar } from "@/app/_components/details-navbar"
-import { MonitorDialog } from "@/components/dialogs/monitor-dialog"
 import { Button } from "@/components/ui/button"
 import {
   buildDetailsRows,
@@ -29,6 +30,7 @@ import {
   BoardSnapshotProvider,
   useCurrentBoardSnapshot,
 } from "@/lib/client/hooks/board-snapshot"
+import { monitorDetailHref } from "@/lib/client/monitor-link"
 import type { BoardSnapshot } from "@/lib/server/monitors/snapshot"
 import type { Tone } from "@/lib/tile-state"
 import { cn } from "@/lib/utils"
@@ -169,12 +171,9 @@ function ProblemLine({ row }: { row: DetailsMonitorRow }) {
 }
 
 function DetailsOverviewContent({ configPath }: { configPath: string }) {
+  const router = useRouter()
   const { snapshot, generatedAt } = useCurrentBoardSnapshot()
   const [filters, setFilters] = useState<DetailsFilterState>(DEFAULT_FILTERS)
-  const [selected, setSelected] = useState<{
-    type: MonitorTile["type"]
-    key: string
-  } | null>(null)
 
   const { rows, counts, groupOptions, availableTypes } = useMemo(
     () => buildDetailsRows(snapshot, generatedAt),
@@ -519,77 +518,87 @@ function DetailsOverviewContent({ configPath }: { configPath: string }) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {filteredRows.map((row) => (
-                        <tr
-                          key={row.id}
-                          data-testid="details-row"
-                          data-monitor-id={row.id}
-                          data-tone={row.tone}
-                          onClick={() =>
-                            setSelected({ type: row.type, key: row.key })
-                          }
-                          className={cn(
-                            "cursor-pointer border-l-[3px] transition-colors hover:bg-muted/50",
-                            ROW_ACCENT[row.tone],
-                          )}
-                        >
-                          <td className="px-3 py-2.5 align-top">
-                            <StatusBadge tone={row.tone} />
-                          </td>
+                      {filteredRows.map((row) => {
+                        const href = monitorDetailHref(row.type, row.key)
+                        return (
+                          <tr
+                            key={row.id}
+                            data-testid="details-row"
+                            data-monitor-id={row.id}
+                            data-tone={row.tone}
+                            onClick={(event) => {
+                              if (
+                                event.metaKey ||
+                                event.ctrlKey ||
+                                event.shiftKey ||
+                                event.altKey ||
+                                event.button !== 0
+                              ) {
+                                return
+                              }
+                              const target = event.target as HTMLElement | null
+                              if (target?.closest("a, button")) return
+                              router.push(href)
+                            }}
+                            className={cn(
+                              "cursor-pointer border-l-[3px] transition-colors hover:bg-muted/50",
+                              ROW_ACCENT[row.tone],
+                            )}
+                          >
+                            <td className="px-3 py-2.5 align-top">
+                              <StatusBadge tone={row.tone} />
+                            </td>
 
-                          <td className="max-w-md px-3 py-2.5 align-top">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  setSelected({ type: row.type, key: row.key })
-                                }}
-                                className="cursor-pointer rounded text-left text-sm font-semibold text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                {row.name}
-                              </button>
-                              <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                                {MONITOR_TYPE_LABELS[row.type]}
-                              </span>
-                              {row.groups.map((group) => (
-                                <span
-                                  key={group.path}
-                                  className="rounded border border-border/80 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                            <td className="max-w-md px-3 py-2.5 align-top">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Link
+                                  href={href}
+                                  className="rounded text-left text-sm font-semibold text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                  {group.path}
+                                  {row.name}
+                                </Link>
+                                <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                                  {MONITOR_TYPE_LABELS[row.type]}
                                 </span>
-                              ))}
-                            </div>
-                            {row.target ? (
-                              <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                                {row.target}
-                              </p>
-                            ) : null}
-                            <ProblemLine row={row} />
-                          </td>
-
-                          <td className="px-3 py-2.5 align-top">
-                            <MetricsList
-                              metrics={row.metrics}
-                              stale={row.stale}
-                            />
-                          </td>
-
-                          <td className="px-3 py-2.5 text-right align-top">
-                            <div className="inline-flex flex-col items-end gap-0.5">
-                              <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                                {row.checkedAge}
-                              </span>
-                              {row.stale ? (
-                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-300">
-                                  Stale
-                                </span>
+                                {row.groups.map((group) => (
+                                  <span
+                                    key={group.path}
+                                    className="rounded border border-border/80 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                                  >
+                                    {group.path}
+                                  </span>
+                                ))}
+                              </div>
+                              {row.target ? (
+                                <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                                  {row.target}
+                                </p>
                               ) : null}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                              <ProblemLine row={row} />
+                            </td>
+
+                            <td className="px-3 py-2.5 align-top">
+                              <MetricsList
+                                metrics={row.metrics}
+                                stale={row.stale}
+                              />
+                            </td>
+
+                            <td className="px-3 py-2.5 text-right align-top">
+                              <div className="inline-flex flex-col items-end gap-0.5">
+                                <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                                  {row.checkedAge}
+                                </span>
+                                {row.stale ? (
+                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-300">
+                                    Stale
+                                  </span>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -600,17 +609,14 @@ function DetailsOverviewContent({ configPath }: { configPath: string }) {
                   className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card md:hidden"
                 >
                   {filteredRows.map((row) => (
-                    <button
+                    <Link
                       key={row.id}
-                      type="button"
+                      href={monitorDetailHref(row.type, row.key)}
                       data-testid="details-mobile-row"
                       data-monitor-id={row.id}
                       data-tone={row.tone}
-                      onClick={() =>
-                        setSelected({ type: row.type, key: row.key })
-                      }
                       className={cn(
-                        "block w-full cursor-pointer border-l-[3px] px-3 py-3 text-left transition-colors outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                        "block w-full border-l-[3px] px-3 py-3 text-left transition-colors outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                         ROW_ACCENT[row.tone],
                       )}
                     >
@@ -662,7 +668,7 @@ function DetailsOverviewContent({ configPath }: { configPath: string }) {
                           />
                         </div>
                       ) : null}
-                    </button>
+                    </Link>
                   ))}
                 </div>
               </>
@@ -670,17 +676,6 @@ function DetailsOverviewContent({ configPath }: { configPath: string }) {
           </>
         )}
       </main>
-
-      {selected ? (
-        <MonitorDialog
-          type={selected.type}
-          dbKey={selected.key}
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) setSelected(null)
-          }}
-        />
-      ) : null}
 
       <ConfigErrorBanner />
     </div>
