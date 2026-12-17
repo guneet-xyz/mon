@@ -17,6 +17,8 @@ export const BOARD_SNAPSHOT_QUERY_KEY = ["board-snapshot"] as const
 type BoardSnapshotContextValue = {
   snapshot: BoardSnapshot
   generatedAt: Date
+  isFetching: boolean
+  refetch: () => Promise<unknown>
 }
 
 const BoardSnapshotContext = createContext<BoardSnapshotContextValue | null>(
@@ -48,10 +50,19 @@ export function BoardSnapshotProvider({
   initialSnapshot: BoardSnapshot
   children: React.ReactNode
 }) {
-  const { data: snapshot } = useBoardSnapshot(initialSnapshot)
+  const {
+    data: snapshot,
+    isFetching,
+    refetch,
+  } = useBoardSnapshot(initialSnapshot)
   const value = useMemo(
-    () => ({ snapshot, generatedAt: new Date(snapshot.generatedAt) }),
-    [snapshot],
+    () => ({
+      snapshot,
+      generatedAt: new Date(snapshot.generatedAt),
+      isFetching,
+      refetch,
+    }),
+    [snapshot, isFetching, refetch],
   )
   return (
     <BoardSnapshotContext.Provider value={value}>

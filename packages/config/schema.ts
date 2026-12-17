@@ -109,6 +109,13 @@ const MonitorSchema = KeyedTileSchema.extend({
   interval_seconds: z.number().int().positive().optional(), // per-tile override of options.ping_interval_ms; see monitorIntervalSeconds
 })
 
+export const DetailsTileSchema = TileSchema.extend({
+  type: z.literal("details"),
+  name: z.string().optional(),
+  short_name: z.string().optional(),
+  icon: z.string().optional(),
+})
+
 const _ConfigSchema = z.object({
   options: OptionsSchema,
   notifications: NotificationsSchema,
@@ -184,6 +191,7 @@ const _ConfigSchema = z.object({
           row_span: z.literal(1).default(1),
           col_span: z.literal(1).default(1),
         }),
+        DetailsTileSchema,
       ]),
     )
     .default([]),
@@ -327,8 +335,10 @@ export type Tile = Config["tiles"][number]
 
 export type NonMonitorTile = Extract<
   Config["tiles"][number],
-  { type: "empty" | "hidden" | "logo" | "theme" }
+  { type: "empty" | "hidden" | "logo" | "theme" | "details" }
 >
+
+export type DetailsTile = Extract<Config["tiles"][number], { type: "details" }>
 
 export type GroupTile = Extract<Config["tiles"][number], { type: "group" }>
 export type GroupMember = GroupTile["members"][number]

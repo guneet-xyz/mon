@@ -14,6 +14,7 @@ import {
 
 export type {
   Config,
+  DetailsTile,
   MonitorTile,
   NonMonitorTile,
   Tile,
@@ -33,6 +34,7 @@ export type {
 } from "./schema"
 export { describeConfigError, type ConfigErrorDescription } from "./errors"
 export {
+  DetailsTileSchema,
   findMonitor,
   getAgentAssignments,
   getGroupMembers,

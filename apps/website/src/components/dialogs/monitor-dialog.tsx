@@ -2,7 +2,9 @@
 
 import { useQuery } from "@tanstack/react-query"
 import dayjs from "dayjs"
-import { CircleHelp, CircleX, TriangleAlert } from "lucide-react"
+import { ArrowRight, CircleHelp, CircleX, TriangleAlert } from "lucide-react"
+import Link from "next/link"
+import { usePathname } from "next/navigation"
 import { useState } from "react"
 
 import type { MonitorTile, PublicTile } from "@mon/config/schema"
@@ -142,13 +144,20 @@ export function MonitorDialog({
   type,
   dbKey,
   children,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
 }: {
   type: MonitorTile["type"]
   dbKey: string
-  children: React.ReactNode
+  children?: React.ReactNode
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const open = controlledOpen ?? uncontrolledOpen
+  const setOpen = controlledOnOpenChange ?? setUncontrolledOpen
   const [range, setRange] = useState<HistoryRange>("24h")
+  const pathname = usePathname()
 
   // Reads directly from the shared board snapshot — no per-tile or duplicate
   // fetch when mounting or opening the dialog.
@@ -172,16 +181,29 @@ export function MonitorDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      {children ? <DialogTrigger asChild>{children}</DialogTrigger> : null}
       <DialogContent className="max-h-[90vh] w-full !max-w-none overflow-y-auto p-4 sm:w-auto sm:max-w-3xl sm:min-w-[36rem] sm:p-8">
         <DialogHeader className="text-left">
-          <DialogTitle className="flex items-center gap-2">
+          <DialogTitle className="flex items-center gap-2 pr-8">
             {info ? (
               <StatusDot status={info.status} warning={warnings.length > 0} />
             ) : null}
             {config?.name ?? dbKey}
           </DialogTitle>
-          <DialogDescription>{subtitle(config, type)}</DialogDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DialogDescription>{subtitle(config, type)}</DialogDescription>
+            {pathname !== "/details" ? (
+              <Link
+                href="/details"
+                data-testid="dialog-details-link"
+                onClick={() => setOpen(false)}
+                className="inline-flex items-center gap-1 rounded text-xs font-medium text-emerald-700 transition-colors outline-none hover:text-emerald-900 hover:underline focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400 dark:hover:text-emerald-300"
+              >
+                Details view
+                <ArrowRight aria-hidden className="size-3.5" />
+              </Link>
+            ) : null}
+          </div>
         </DialogHeader>
         <MonitorLink config={config} />
 

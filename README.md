@@ -45,7 +45,7 @@ See [`AGENTS.md`](./AGENTS.md) for conventions and where to look, and [`TESTING.
 The config reference lives in the docs site, under [`apps/docs/src/content/`](./apps/docs/src/content):
 
 - [Configuration](./apps/docs/src/content/configuration/index.mdx): agents, tokens, assigning tiles to agents, intervals.
-- [Tiles](./apps/docs/src/content/configuration/tiles/index.mdx): layout, the monitor tile types, groups, and the logo and theme tiles.
+- [Tiles](./apps/docs/src/content/configuration/tiles/index.mdx): layout, the monitor tile types, groups, and the logo, theme, and details chrome tiles (`type = "details"` opens the dense `/details` fleet overview).
 - [Notifications](./apps/docs/src/content/configuration/notifications.mdx): alerts through ntfy or a webhook when a monitor goes down, recovers or shows a new warning.
 
 Run the docs site locally (see [Running](#running)) to browse it.
@@ -109,6 +109,9 @@ url  = "https://example.com"
 
 [[tiles]]
 type = "logo"
+
+[[tiles]]
+type = "details"
 
 [[tiles]]
 type = "theme"

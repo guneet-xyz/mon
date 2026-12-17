@@ -1,0 +1,34 @@
+# Details
+
+Board chrome tile that opens the dense fleet overview at `/details`, while keeping `/` a full-bleed tile wall. Use `type = "details"` to add this tile.
+
+## Properties
+
+In addition to the [common layout properties](/docs/configuration/tiles#common-properties) (`col_start`, `col_span`, `row_start`, `row_span`), the details tile accepts these optional display fields:
+
+| Property     | Type   | Description                                                                        | Default     |
+| ------------ | ------ | ---------------------------------------------------------------------------------- | ----------- |
+| `name`       | string | Label shown on the tile when it fits.                                              | `"Details"` |
+| `short_name` | string | Shorter label used when `name` does not fit; smaller cells fall back to icon only. | —           |
+| `icon`       | string | Iconify icon name (for example `mdi:table-large`).                                 | Table icon  |
+
+## Usage
+
+Minimal — auto-placed on the board:
+
+```toml
+[[tiles]]
+type = "details"
+```
+
+Pinned next to the theme toggle with a custom label and icon:
+
+```toml
+[[tiles]]
+type = "details"
+name = "Fleet overview"
+short_name = "Fleet"
+icon = "mdi:view-list"
+row_start = 1
+col_start = -2
+```

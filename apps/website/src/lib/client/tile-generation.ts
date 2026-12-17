@@ -24,8 +24,14 @@ export type GeneratedTile = (
   | { type: MonitorTile["type"]; key: string }
   // `subgrid` is set only while the group is expanded.
   | { type: "group"; key: string; subgrid?: Subgrid }
+  | {
+      type: "details"
+      name?: string
+      short_name?: string
+      icon?: string
+    }
   // `filler` marks the default tile put in a free cell.
-  | { type: NonMonitorTile["type"]; filler?: true }
+  | { type: Exclude<NonMonitorTile["type"], "details">; filler?: true }
 ) & {
   location: Location
 }
