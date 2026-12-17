@@ -16,9 +16,9 @@ import {
 
 export function TileGrid({ config }: { config: PublicConfig }) {
   const { width, height } = useWindowDimensions()
-  const { expanded, toggle } = useExpandedGroups(config.groups)
+  const { expanded, toggle, toggleCount } = useExpandedGroups(config.groups)
   const gridRef = useRef<HTMLDivElement>(null)
-  useFlipAnimation(gridRef, [...expanded].sort().join("\n"))
+  useFlipAnimation(gridRef, String(toggleCount))
   const data = generateTiles(config, width, height, expanded)
   if (!data.success) {
     return <div>Error: {data.error}</div>

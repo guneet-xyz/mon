@@ -1,31 +1,27 @@
-import { toPublicConfig } from "@mon/config"
-
-import { ClientOnly } from "@/components/client-only"
 import { env } from "@/env"
-import { getConfigState } from "@/lib/server/config-cache"
+import { ConfigUnavailableError } from "@/lib/server/config-cache"
+import {
+  getBoardSnapshot,
+  type BoardSnapshot,
+} from "@/lib/server/monitors/snapshot"
 
-import { ConfigErrorBanner } from "./_components/config-error-banner"
-import { ConfigUnavailable, EmptyBoard } from "./_components/config-status"
-import { TileGrid } from "./tile-grid"
+import { Board } from "./_components/board"
+import { ConfigUnavailable } from "./_components/config-status"
 
 export const dynamic = "force-dynamic"
 
 export default async function HomePage() {
-  const { config, error } = await getConfigState()
-  if (!config) return <ConfigUnavailable summary={error.summary} />
+  let initialSnapshot: BoardSnapshot
+  try {
+    initialSnapshot = await getBoardSnapshot()
+  } catch (err) {
+    if (err instanceof ConfigUnavailableError) {
+      return <ConfigUnavailable summary={err.summary} />
+    }
+    throw err
+  }
 
   return (
-    <>
-      {config.tiles.length === 0 ? (
-        <EmptyBoard configPath={env.CONFIG_PATH} />
-      ) : (
-        <ClientOnly>
-          <TileGrid config={toPublicConfig(config)} />
-        </ClientOnly>
-      )}
-      <ClientOnly>
-        <ConfigErrorBanner initialSummary={error?.summary ?? null} />
-      </ClientOnly>
-    </>
+    <Board initialSnapshot={initialSnapshot} configPath={env.CONFIG_PATH} />
   )
 }

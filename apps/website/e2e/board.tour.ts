@@ -343,18 +343,6 @@ test("board tour", async ({ browser }) => {
   }
   await phone.close()
 
-  // Loading: tiles whose data has not arrived yet (server actions held).
-  const loading = await browser.newPage({ viewport: VIEWPORTS.phone })
-  await loading.route("**/*", (route) =>
-    route.request().headers()["next-action"] ? undefined : route.continue(),
-  )
-  await loading.addInitScript(() => localStorage.setItem("theme", "light"))
-  await loading.emulateMedia({ reducedMotion: "reduce" })
-  await loading.goto("/")
-  await loading.locator("[data-loading]").first().waitFor()
-  await shot(loading, `${next()}-loading-phone`)
-  await loading.close()
-
   // A broken config file: the last good board stays up under a banner.
   await writeRuntimeConfig(runtime.configPath, `${CONFIG}\n[[tiles]\n`)
   for (const [size, theme] of [

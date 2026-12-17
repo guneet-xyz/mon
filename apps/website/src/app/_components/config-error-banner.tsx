@@ -1,24 +1,16 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
 import { TriangleAlert } from "lucide-react"
 
-import { getConfigError } from "@/lib/server/actions/get-config-error"
+import { useCurrentBoardSnapshot } from "@/lib/client/hooks/board-snapshot"
 
 // Shown over the board while the config file on disk is invalid and the last
-// good config is being served. It refreshes with the tiles, so a board left
-// open picks up a broken or fixed file. The summary names a location, never
-// contents.
-export function ConfigErrorBanner({
-  initialSummary,
-}: {
-  initialSummary: string | null
-}) {
-  const { data: summary } = useQuery({
-    queryKey: ["config-error"],
-    queryFn: async () => await getConfigError(),
-    initialData: initialSummary,
-  })
+// good config is being served. Reads directly from the shared board snapshot,
+// so an open board picks up a broken or fixed file atomically on refresh. The
+// summary names a location, never contents.
+export function ConfigErrorBanner() {
+  const { snapshot } = useCurrentBoardSnapshot()
+  const summary = snapshot.configError?.summary ?? null
   if (!summary) return null
 
   return (

@@ -21,10 +21,10 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { formatBytes, formatLatency, formatPercent } from "@/lib/client/format"
+import { useMonitorTileInfo } from "@/lib/client/hooks/board-snapshot"
 import { monitorState } from "@/lib/client/monitor-state"
 import { monitorSummary, uptimeStats } from "@/lib/client/monitor-summary"
 import { getMonitorHistory } from "@/lib/server/actions/get-monitor-history"
-import { getMonitorTileInfo } from "@/lib/server/actions/get-monitor-tile-info"
 import type { HistoryRange, SeriesPoint } from "@/lib/server/monitors/history"
 import { cn } from "@/lib/utils"
 
@@ -150,11 +150,9 @@ export function MonitorDialog({
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<HistoryRange>("24h")
 
-  // Shares the tile's query, so opening the dialog needs no extra request.
-  const { data: info } = useQuery({
-    queryKey: ["monitor-config", type, dbKey],
-    queryFn: async () => await getMonitorTileInfo(type, dbKey),
-  })
+  // Reads directly from the shared board snapshot — no per-tile or duplicate
+  // fetch when mounting or opening the dialog.
+  const { data: info, generatedAt } = useMonitorTileInfo(type, dbKey)
   const { data: history, isLoading } = useQuery({
     queryKey: ["monitor-history", type, dbKey, range],
     queryFn: async () => await getMonitorHistory(type, dbKey, range),
@@ -165,11 +163,11 @@ export function MonitorDialog({
   const summary = monitorSummary(info?.details)
   const warnings = info?.warnings ?? []
   const series = history?.series ?? null
-  const state = info ? monitorState(info, type) : null
+  const state = info ? monitorState(info, type, generatedAt) : null
   // Old values are labelled as such, not shown as current.
   const nowTitle =
     info?.stale && info.lastCheck
-      ? `${type === "agent" ? "Last reported" : "Last checked"} ${formatWhen(info.lastCheck.timestamp)}`
+      ? `${type === "agent" ? "Last reported" : "Last checked"} ${formatWhen(info.lastCheck.timestamp, generatedAt)}`
       : "Now"
 
   return (

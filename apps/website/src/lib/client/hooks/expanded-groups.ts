@@ -4,6 +4,8 @@ import { useCallback, useMemo, useState } from "react"
 
 import type { PublicGroupTile } from "@mon/config/schema"
 
+import { useIsomorphicLayoutEffect } from "./isomorphic-layout-effect"
+
 // Remembers each group the browser has toggled. Groups never toggled here
 // follow their configured initial_state. Each board has its own origin, so
 // boards never share this.
@@ -44,7 +46,18 @@ function readChoices(): Choices {
 export function useExpandedGroups(
   groups: Readonly<Record<string, PublicGroupTile>>,
 ) {
-  const [choices, setChoices] = useState(readChoices)
+  // Start empty on both SSR and initial client hydration so rendered group
+  // states match `initial_state` identically; restore saved browser choices
+  // right after hydration before paint.
+  const [choices, setChoices] = useState<Choices>({})
+  const [toggleCount, setToggleCount] = useState(0)
+
+  useIsomorphicLayoutEffect(() => {
+    const stored = readChoices()
+    if (Object.keys(stored).length > 0) {
+      setChoices(stored)
+    }
+  }, [])
 
   const expanded = useMemo(
     () =>
@@ -74,9 +87,10 @@ export function useExpandedGroups(
         }
         return next
       })
+      setToggleCount((count) => count + 1)
     },
     [groups],
   )
 
-  return { expanded, toggle }
+  return { expanded, toggle, toggleCount }
 }

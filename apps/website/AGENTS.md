@@ -9,10 +9,10 @@ src/
 ├── env.ts                      # DATABASE_URL, CONFIG_PATH, NODE_ENV, notification channels (@t3-oss/env-nextjs)
 ├── instrumentation.ts          # server start hook: loads the config (logs an invalid file at once), starts the notification loop (Node runtime only)
 ├── app/
-│   ├── page.tsx                # entry: getConfigState() → <ClientOnly><TileGrid/></ClientOnly>, empty state, config error banner
+│   ├── page.tsx                # entry: getBoardSnapshot() → <Board/> (SSR-preloaded TileGrid + ConfigErrorBanner), empty state, config unavailable
 │   ├── tile-grid.tsx           # client component; runs generateTiles() against window dims
 │   ├── api/agent/              # agent API: jobs/route.ts (GET job list), pings/<kind>/route.ts (POST results)
-│   └── _components/providers/  # ThemeProvider + react-query QueryClientProvider
+│   └── _components/            # board.tsx, config-error-banner.tsx, config-status.tsx, providers/ (ThemeProvider + QueryProvider)
 ├── components/
 │   ├── tiles/                  # one file per tile type (see tiles/AGENTS.md)
 │   ├── dialogs/                # modals opened from tiles (monitor dialog: summary, uptime, series charts, incidents)
@@ -50,7 +50,7 @@ src/
 - **Type-dispatch facades** in `lib/server/monitors/index.ts` and `components/tiles/index.tsx` use `if (type === "x")` chains over the Zod discriminated union — exhaustiveness is enforced by the trailing `throw new Error(...)`. **Always add a new branch** when extending the tile union.
 - **shadcn `ui/` is generated code** — match existing variants (cva, `className` last in props) and rerun `npx shadcn` rather than hand-editing.
 - **Icons**: `lucide-react` for fixed UI chrome, `@iconify/react` (via `DynamicIcon`) for user-configurable tile icons.
-- **Data fetching in client components: TanStack Query** with `queryKey: ["monitor-config", type, dbKey]` (shared by a tile and its dialog). Server actions are the `queryFn`. Every query refetches every 60 s (`QueryProvider` default), so a board left open stays current.
+- **Data fetching in client components: TanStack Query** with a single shared `["board-snapshot"]` query (`useBoardSnapshot()` / `BoardSnapshotProvider`), preloaded server-side in `app/page.tsx` via `getBoardSnapshot()` (batched O(1) SQL queries + in-memory group rollups) and refreshed atomically every 60 s and on `visibilitychange`. Monitor dialogs lazy-load `["monitor-history", type, dbKey, range]` via `getMonitorHistory()` only when opened.
 - **Notifications run in the website server**, not on ingest: `src/instrumentation.ts` starts a 30 s loop only when a channel env var (`NTFY_URL`, `WEBHOOK_URL`, or their `_FILE` forms) is set. State lives in `mon_notification_state`; every write is a conditional update on `revision`, and only the instance whose update succeeds sends.
 - **Raw SQL in `lib/server/monitors/history.ts`**: postgres-js cannot take `Date` parameters inside `sql` templates; pass ISO strings cast to `timestamptz`.
 
@@ -59,7 +59,7 @@ src/
 - **No relative parent imports** (eslint warn — see [eslint.config.mjs](eslint.config.mjs)). Use `@/*`.
 - **Do not call DB from client components.** Always go through a `lib/server/actions/*` server action.
 - **Do not `useState`/`useEffect` for `window.innerWidth`** — use the shared [useWindowDimensions](src/lib/client/hooks/dimensions.ts) hook; tile generation depends on consistent rounding.
-- **Do not wrap the whole page in `<ClientOnly>` to fix hydration** — only `TileGrid` needs it because layout depends on window size. Tiles themselves are SSR-friendly.
+- **Do not wrap the whole page or `TileGrid` in `<ClientOnly>` to fix hydration** — keep hooks (`useWindowDimensions`, `useExpandedGroups`, `ThemeTile`) SSR/hydration-safe so first paint renders the populated board immediately.
 - **Drizzle `update`/`delete` without `.where(...)`** is a build error (drizzle eslint plugin).
 
 ## NOTES
