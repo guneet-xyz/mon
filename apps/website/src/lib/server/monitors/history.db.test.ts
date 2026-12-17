@@ -681,6 +681,137 @@ describe("monitor detail page SQL queries (unlocked telemetry, ribbon, recent ch
     const agentDegraded = agentRibbon.filter((b) => b.status === "degraded")
     expect(agentDegraded).toHaveLength(1)
     expect(agentDegraded[0]!.availability).toBeCloseTo(5 / 6)
+
+    // Long agent poll intervals where expected === 0 inside a ribbon bucket:
+    // 1) intervalSeconds = 600 (subMs = 20m, partial sub-interval at bucket edge)
+    // 2) intervalSeconds = 1200 (subMs = 40m > 30m ribbon bucket on every 24h bucket)
+    await testDb.db.insert(systemPings).values([
+      // Bucket 10:00..10:30: all healthy
+      { key: "a-long-int", timestamp: at(110), cpuPercent: 10 },
+      // Bucket 10:30..11:00: mixed (1 ok, 1 error) -> degraded (50%)
+      { key: "a-long-int", timestamp: at(80), cpuPercent: 12 },
+      { key: "a-long-int", timestamp: at(70), error: "disk read failed" },
+      // Bucket 11:00..11:30: all failed -> down (0%)
+      { key: "a-long-int", timestamp: at(45), error: "agent error" },
+      // Bucket 11:30..12:00: healthy
+      { key: "a-long-int", timestamp: at(10), cpuPercent: 15 },
+    ])
+
+    const ribbon600 = await history.getUptimeRibbon(
+      "agent",
+      "a-long-int",
+      "24h",
+      600,
+      now,
+    )
+    expect(ribbon600).toHaveLength(48)
+    const bucket600 = (isoStart: string) =>
+      ribbon600.find((b) => b.start.toISOString() === isoStart)
+    // 10:00..10:30 (first report at 10:10 -> subStart 10:00, expected = 1) -> up
+    expect(bucket600("2026-11-13T10:00:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+    })
+    // 11:30..12:00 (currentSubStart = 12:00, effectiveEnd - effectiveStart = 30m,
+    // subMs = 20m -> expected = 1) -> up
+    expect(bucket600("2026-11-13T11:30:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+    })
+
+    // Historical partial sub-interval case with intervalSeconds = 600 (subMs = 20m):
+    // first report at 11:25 -> firstSubStart = 11:20;
+    // bucket 11:00..11:30 has effectiveStart = 11:20, effectiveEnd = 11:30 (10m < 20m) ->
+    // expected = 0 even though it's a historical bucket (< currentSubStart 12:00)!
+    // Must report "up" (not "down") for healthy pings, and bucket 12:00..12:30
+    // (in-progress, expected = 0) must also report "up".
+    await testDb.db.insert(systemPings).values([
+      {
+        key: "a-partial-600",
+        timestamp: new Date("2026-11-13T11:25:00.000Z"),
+        cpuPercent: 10,
+      },
+      {
+        key: "a-partial-600",
+        timestamp: new Date("2026-11-13T11:50:00.000Z"),
+        cpuPercent: 11,
+      },
+      {
+        key: "a-partial-600",
+        timestamp: new Date("2026-11-13T12:05:00.000Z"),
+        cpuPercent: 12,
+      },
+    ])
+    const ribbonPartial600 = await history.getUptimeRibbon(
+      "agent",
+      "a-partial-600",
+      "24h",
+      600,
+      new Date("2026-11-13T12:15:00.000Z"),
+    )
+    expect(
+      ribbonPartial600.find(
+        (b) => b.start.toISOString() === "2026-11-13T11:00:00.000Z",
+      ),
+    ).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+    expect(
+      ribbonPartial600.find(
+        (b) => b.start.toISOString() === "2026-11-13T12:00:00.000Z",
+      ),
+    ).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+
+    // intervalSeconds = 1200 (subMs = 40m > 30m bucket -> expected === 0 on EVERY 24h bucket!)
+    const ribbon1200 = await history.getUptimeRibbon(
+      "agent",
+      "a-long-int",
+      "24h",
+      1200,
+      now,
+    )
+    expect(ribbon1200).toHaveLength(48)
+    const bucket1200 = (isoStart: string) =>
+      ribbon1200.find((b) => b.start.toISOString() === isoStart)
+    expect(bucket1200("2026-11-13T10:00:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+    expect(bucket1200("2026-11-13T10:30:00.000Z")).toMatchObject({
+      status: "degraded",
+      availability: 0.5,
+      total: 2,
+      up: 1,
+    })
+    expect(bucket1200("2026-11-13T11:00:00.000Z")).toMatchObject({
+      status: "down",
+      availability: 0,
+      total: 1,
+      up: 0,
+    })
+    expect(bucket1200("2026-11-13T11:30:00.000Z")).toMatchObject({
+      status: "up",
+      availability: 1,
+      total: 1,
+      up: 1,
+    })
+    // Bucket with no pings when expected === 0 stays no-data.
+    expect(bucket1200("2026-11-13T09:30:00.000Z")).toMatchObject({
+      status: "no-data",
+      availability: null,
+      total: 0,
+      up: 0,
+    })
   })
 
   it("returns bounded recent checks without leaking agent_id", async () => {

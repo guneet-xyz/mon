@@ -73,7 +73,7 @@ export function UptimeRibbon({
   return (
     <div data-testid="uptime-ribbon" className="space-y-2">
       <div
-        role="list"
+        role="group"
         aria-label={`Availability ribbon over the last ${range}`}
         className="flex h-7 w-full items-stretch gap-[2px] sm:h-8"
         onMouseLeave={() => setActiveIndex(null)}
@@ -85,7 +85,6 @@ export function UptimeRibbon({
             <button
               key={index}
               type="button"
-              role="listitem"
               data-testid="uptime-ribbon-bucket"
               data-status={bucket.status}
               aria-label={description}

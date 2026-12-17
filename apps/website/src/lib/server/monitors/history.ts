@@ -420,15 +420,13 @@ export async function getUptimeRibbon(
         total: number
         ok_pings: number
         seen_completed: number
-        seen_now: boolean
       }>(sql`
         select
           date_bin(${bucket}::interval, ${t.timestamp}, timestamp with time zone '2000-01-01') as bucket,
           count(*)::int as total,
           count(*) filter (where ${t.error} is null)::int as ok_pings,
           count(distinct date_bin(${subBucket}::interval, ${t.timestamp}, timestamp with time zone '2000-01-01'))
-            filter (where ${t.error} is null and ${t.timestamp} < ${cutoff})::int as seen_completed,
-          coalesce(bool_or(${t.error} is null and ${t.timestamp} >= ${cutoff}), false) as seen_now
+            filter (where ${t.error} is null and ${t.timestamp} < ${cutoff})::int as seen_completed
         from ${t}
         where ${t.key} = ${key}
           and ${t.timestamp} >= ${from}
@@ -475,23 +473,21 @@ export async function getUptimeRibbon(
           : 0
 
       if (expected === 0) {
-        if (row?.seen_now) {
+        if (row && row.total > 0) {
+          const availability = row.ok_pings / row.total
+          const status: UptimeRibbonStatus =
+            row.ok_pings === row.total
+              ? "up"
+              : row.ok_pings === 0
+                ? "down"
+                : "degraded"
           result.push({
             start: new Date(bStart),
             end: new Date(bEnd),
-            status: "up",
-            availability: 1,
+            status,
+            availability,
             total: row.total,
             up: row.ok_pings,
-          })
-        } else if (row && row.total > 0) {
-          result.push({
-            start: new Date(bStart),
-            end: new Date(bEnd),
-            status: "down",
-            availability: 0,
-            total: row.total,
-            up: 0,
           })
         } else {
           result.push({

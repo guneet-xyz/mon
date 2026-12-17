@@ -510,7 +510,7 @@ export function TypeTelemetrySection({
           <MetricCard
             label="HTTP method"
             value={config.method}
-            detail="Configured check verb"
+            detail="Request method"
           />
           <MetricCard
             label="TLS certificate"
@@ -890,12 +890,12 @@ export function TypeTelemetrySection({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {details.checks.map((run) => {
+                    {details.checks.map((run, index) => {
                       const badge = checkRunBadge(run)
                       const detailsHref = safeHttpUrl(run.detailsUrl)
                       return (
                         <tr
-                          key={run.name}
+                          key={`${run.name}-${index}`}
                           data-testid="github-check-row"
                           className="hover:bg-muted/40"
                         >
@@ -967,12 +967,12 @@ export function TypeTelemetrySection({
 
               {/* Phone stacked cards */}
               <div className="divide-y divide-border overflow-hidden rounded-lg border border-border sm:hidden">
-                {details.checks.map((run) => {
+                {details.checks.map((run, index) => {
                   const badge = checkRunBadge(run)
                   const detailsHref = safeHttpUrl(run.detailsUrl)
                   return (
                     <div
-                      key={run.name}
+                      key={`${run.name}-${index}`}
                       className="flex flex-col gap-1.5 px-3 py-2.5 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">

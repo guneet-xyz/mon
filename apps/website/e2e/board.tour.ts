@@ -84,6 +84,7 @@ type = "agent"
 key = "agent-alpha"
 name = "Alpha"
 agent = "alpha"
+interval_seconds = 180
 disks = [{ path = "/", name = "/" }, { path = "/mnt", name = "/mnt" }]
 
 [[tiles]]
@@ -91,6 +92,7 @@ type = "agent"
 key = "agent-beta"
 name = "Beta"
 agent = "beta"
+interval_seconds = 180
 disks = [{ path = "/", name = "/" }]
 
 [[tiles]]
@@ -98,6 +100,7 @@ type = "agent"
 key = "agent-gamma"
 name = "Gamma"
 agent = "gamma"
+interval_seconds = 180
 
 [[tiles]]
 type = "website"
