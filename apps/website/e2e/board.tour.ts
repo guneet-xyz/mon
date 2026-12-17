@@ -147,13 +147,13 @@ const DAY = 24 * HOUR
 
 async function seed(sql: postgres.Sql) {
   const now = Date.now()
-  for (const [id, name, conclusion] of [
-    [1, "build", "success"],
-    [2, "lint", "success"],
-    [3, "e2e", "failure"],
+  for (const [id, name, conclusion, startMin, endMin] of [
+    [1, "build", "success", 60, 56],
+    [2, "lint", "success", 60, 58],
+    [3, "e2e", "failure", 60, 51],
   ] as const) {
-    await sql`insert into mon_github_check_run (id, name, status, conclusion, started_at, completed_at)
-      values (${id}, ${name}, 'completed', ${conclusion}, ${new Date(now - HOUR)}, ${new Date(now - HOUR / 2)})`
+    await sql`insert into mon_github_check_run (id, name, status, conclusion, details_url, started_at, completed_at)
+      values (${id}, ${name}, 'completed', ${conclusion}, ${`https://github.com/guneet-xyz/mon/actions/runs/${id}`}, ${new Date(now - startMin * 60_000)}, ${new Date(now - endMin * 60_000)})`
   }
   // Every 10 minutes for the last day; the newest is 20 s old, so fresh.
   const times = Array.from(
@@ -258,6 +258,22 @@ async function openDetails(page: Page, theme: "light" | "dark") {
   await page.waitForTimeout(500)
 }
 
+async function openMonitorDetail(
+  page: Page,
+  path: string,
+  theme: "light" | "dark",
+) {
+  await page.addInitScript((t) => {
+    localStorage.setItem("theme", t)
+  }, theme)
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme })
+  await page.goto(path)
+  await page.getByTestId("monitor-hero").waitFor()
+  await page.waitForLoadState("networkidle")
+  await page.locator("[data-loading]").first().waitFor({ state: "detached" })
+  await page.waitForTimeout(500)
+}
+
 async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(OUT, `${name}.png`) })
 }
@@ -292,6 +308,39 @@ test("board tour", async ({ browser }) => {
       await shot(page, `${next()}-details-${size}-${theme}`)
       await page.close()
     }
+  }
+
+  // Full monitor detail pages across representative monitor types (desktop & phone, light & dark).
+  for (const [slug, path, themes] of [
+    ["website", "/monitors/website/site-down", ["light", "dark"]],
+    ["container", "/monitors/container/ctr-app", ["light", "dark"]],
+    ["agent", "/monitors/agent/agent-alpha", ["light", "dark"]],
+    ["github", "/monitors/github/gh-mon", ["light", "dark"]],
+  ] as const) {
+    for (const theme of themes) {
+      const desktopPage = await browser.newPage({ viewport: VIEWPORTS.desktop })
+      await openMonitorDetail(desktopPage, path, theme)
+      await desktopPage.screenshot({
+        path: join(OUT, `${next()}-monitor-${slug}-desktop-${theme}.png`),
+        fullPage: true,
+      })
+      await desktopPage.close()
+    }
+  }
+
+  for (const [slug, path, theme] of [
+    ["website", "/monitors/website/site-down", "light"],
+    ["agent", "/monitors/agent/agent-alpha", "dark"],
+    ["container", "/monitors/container/ctr-app", "dark"],
+    ["github", "/monitors/github/gh-mon", "light"],
+  ] as const) {
+    const phonePage = await browser.newPage({ viewport: VIEWPORTS.phone })
+    await openMonitorDetail(phonePage, path, theme)
+    await phonePage.screenshot({
+      path: join(OUT, `${next()}-monitor-${slug}-phone-${theme}.png`),
+      fullPage: true,
+    })
+    await phonePage.close()
   }
 
   const page = await browser.newPage({ viewport: VIEWPORTS.desktop })

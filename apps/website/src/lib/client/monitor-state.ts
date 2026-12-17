@@ -74,7 +74,10 @@ export function githubStatusLine(details: MonitorDetails): Tone[] {
   return details.checks.map((run): Tone => {
     if (run.status === "completed") {
       if (run.conclusion === "success") return "ok"
-      if (run.conclusion === "failure") return "down"
+      if (run.conclusion === "failure" || run.conclusion === "timed_out") {
+        return "down"
+      }
+      if (run.conclusion === "action_required") return "warning"
     }
     return "unknown"
   })

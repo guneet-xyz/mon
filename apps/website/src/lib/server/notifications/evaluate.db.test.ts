@@ -143,6 +143,9 @@ describe("evaluateNotifications", () => {
     expect(await run()).toEqual([])
 
     expect(delivered(webhook)).toEqual(["down", "recovered"])
+    expect(
+      (webhook.delivered[0]?.json as Record<string, unknown> | undefined)?.url,
+    ).toBe("https://mon.example.com/monitors/host/web")
     expect(ntfy.delivered.map((r) => r.json)).toEqual([
       {
         topic: "mon-alerts",
@@ -150,9 +153,12 @@ describe("evaluateNotifications", () => {
         message: expect.stringContaining("Host Web is down") as unknown,
         priority: 4,
         tags: ["rotating_light"],
-        click: "https://mon.example.com",
+        click: "https://mon.example.com/monitors/host/web",
       },
-      expect.objectContaining({ title: "Web recovered" }) as unknown,
+      expect.objectContaining({
+        title: "Web recovered",
+        click: "https://mon.example.com/monitors/host/web",
+      }) as unknown,
     ])
     expect(ntfy.delivered[0]?.headers.authorization).toBe("Bearer tk_secret")
   })

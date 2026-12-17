@@ -26,6 +26,7 @@ export async function getGithubStatus(dbKey: string, intervalSeconds?: number) {
 
 export type LatestGithubPingAndRuns = {
   lastCheck: LatestCheck | null
+  commitHash: string | null
   runs: DbSelectGithubCheckRun[]
 }
 
@@ -118,6 +119,7 @@ export function buildLatestGithubPingAndRunsQuery(key: string) {
     .select({
       timestamp: pollWindow.timestamp,
       error: pollWindow.error,
+      commitHash: pollWindow.commitHash,
       run: githubCheckRun,
     })
     .from(pollWindow)
@@ -135,6 +137,7 @@ export async function getLatestGithubPingAndRuns(
     lastCheck: first
       ? { timestamp: new Date(first.timestamp), error: first.error }
       : null,
+    commitHash: first?.commitHash ?? null,
     runs: rows.flatMap((row) => (row.run ? [row.run] : [])),
   }
 }

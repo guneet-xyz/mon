@@ -660,6 +660,7 @@ describe("getBoardSnapshot batched SQL snapshot", () => {
     expect(board.monitors["github:gh-error-latest"]?.status).toBe("offline")
     expect(board.monitors["github:gh-error-latest"]?.details).toEqual({
       type: "github",
+      commitHash: null,
       checks: [],
     })
     expect(board.monitors["github:gh-error-recovery"]?.warnings).toEqual([
@@ -667,7 +668,17 @@ describe("getBoardSnapshot batched SQL snapshot", () => {
     ])
     expect(board.monitors["github:gh-new-commit"]?.details).toEqual({
       type: "github",
-      checks: [{ name: "lint", status: "in_progress", conclusion: null }],
+      commitHash: "sha-new",
+      checks: [
+        {
+          name: "lint",
+          status: "in_progress",
+          conclusion: null,
+          detailsUrl: null,
+          startedAt: minutesAgo(1),
+          completedAt: null,
+        },
+      ],
     })
   })
 

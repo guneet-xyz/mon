@@ -117,6 +117,23 @@ async function record(
   return updated.length > 0
 }
 
+// Builds a deep-link URL to a monitor's detail page from `board_url`.
+// Preserves optional subpath prefixes on `board_url`, avoids double slashes,
+// and returns undefined when `board_url` is unset.
+export function monitorDeepLink(
+  boardUrl: string | undefined,
+  type: MonitorTile["type"],
+  key: string,
+): string | undefined {
+  if (!boardUrl) return undefined
+  const url = new URL(boardUrl)
+  const basePath = url.pathname.replace(/\/+$/, "")
+  url.pathname = `${basePath}/monitors/${type}/${encodeURIComponent(key)}`
+  url.search = ""
+  url.hash = ""
+  return url.toString()
+}
+
 export type EvaluateOptions = {
   config: Config
   channels: Channel[]
@@ -168,6 +185,7 @@ export async function evaluateNotifications({
           key: tile.key,
           name: tile.name ?? tile.key,
         }
+        const url = monitorDeepLink(settings.board_url, tile.type, tile.key)
         return due.map((event) => ({
           ...event,
           ...describeEvent(event, monitor, next.observedSince),
@@ -175,7 +193,7 @@ export async function evaluateNotifications({
           status: observation.status,
           since: next.observedSince,
           at: now,
-          url: settings.board_url,
+          url,
         }))
       } catch (err) {
         console.error(

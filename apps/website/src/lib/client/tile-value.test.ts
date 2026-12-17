@@ -80,19 +80,26 @@ describe("tileValue for agents", () => {
       name: "ci",
       status,
       conclusion,
+      detailsUrl: null,
+      startedAt: null,
+      completedAt: null,
     })
     expect(
       tileValue({
         type: "github",
+        commitHash: "a".repeat(40),
         checks: [check("completed", "success"), check("completed", "failure")],
       }),
     ).toBe("1/2 checks passed")
     expect(
       tileValue({
         type: "github",
+        commitHash: "a".repeat(40),
         checks: [check("completed", "success"), check("in_progress", null)],
       }),
     ).toBe("1 of 2 checks running")
-    expect(tileValue({ type: "github", checks: [] })).toBeNull()
+    expect(
+      tileValue({ type: "github", commitHash: null, checks: [] }),
+    ).toBeNull()
   })
 })

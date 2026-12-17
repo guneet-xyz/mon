@@ -109,25 +109,44 @@ describe("monitorState", () => {
 
 describe("githubStatusLine", () => {
   it("maps GitHub check runs from monitor details into status bar tones", () => {
+    const check = (
+      name: string,
+      status: string,
+      conclusion: string | null,
+    ) => ({
+      name,
+      status,
+      conclusion,
+      detailsUrl: null,
+      startedAt: null,
+      completedAt: null,
+    })
     const details: MonitorDetails = {
       type: "github",
+      commitHash: "a".repeat(40),
       checks: [
-        { name: "build", status: "completed", conclusion: "success" },
-        { name: "lint", status: "completed", conclusion: "failure" },
-        { name: "e2e", status: "in_progress", conclusion: null },
-        { name: "docs", status: "completed", conclusion: "skipped" },
+        check("build", "completed", "success"),
+        check("lint", "completed", "failure"),
+        check("e2e", "completed", "timed_out"),
+        check("deploy", "completed", "action_required"),
+        check("preview", "in_progress", null),
+        check("docs", "completed", "skipped"),
       ],
     }
     expect(githubStatusLine(details)).toEqual([
       "ok",
       "down",
+      "down",
+      "warning",
       "unknown",
       "unknown",
     ])
   })
 
   it("returns an empty status line for non-github details or empty checks", () => {
-    expect(githubStatusLine({ type: "github", checks: [] })).toEqual([])
+    expect(
+      githubStatusLine({ type: "github", commitHash: null, checks: [] }),
+    ).toEqual([])
     expect(githubStatusLine(host)).toEqual([])
   })
 })

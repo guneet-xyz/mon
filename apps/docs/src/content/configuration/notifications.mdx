@@ -49,7 +49,7 @@ secrets:
 
 ### ntfy messages
 
-Messages are published as JSON to the topic's server, with a title such as `Router is down`, a short description, a tag (🚨 down, ✅ recovered, ⚠️ warning), high priority for alerts and default priority otherwise, and a click link to the board when `board_url` is set.
+Messages are published as JSON to the topic's server, with a title such as `Router is down`, a short description, a tag (🚨 down, ✅ recovered, ⚠️ warning), high priority for alerts and default priority otherwise, and a click deep-link directly to `<board_url>/monitors/<type>/<key>` when `board_url` is set.
 
 ### Webhook payload
 
@@ -63,21 +63,21 @@ Messages are published as JSON to the topic's server, with a title such as `Rout
   "timestamp": "2026-11-21T12:00:30.000Z",
   "title": "Router is down",
   "message": "Host Router is down (since 2026-11-21T12:00:00Z).",
-  "url": "https://mon.example.com"
+  "url": "https://mon.example.com/monitors/host/router"
 }
 ```
 
-| Field       | Description                                                              |
-| ----------- | ------------------------------------------------------------------------ |
-| `event`     | `down`, `recovered` or `warning`.                                        |
-| `monitor`   | The tile's `type`, `key` and `name` (the key when the tile has no name). |
-| `status`    | The monitor's status: `online`, `offline` or `unknown`.                  |
-| `warnings`  | For `warning` events, the new warnings. Empty otherwise.                 |
-| `since`     | When the monitor entered its current status.                             |
-| `timestamp` | When the event was detected.                                             |
-| `title`     | A one-line summary.                                                      |
-| `message`   | A sentence describing the event.                                         |
-| `url`       | `board_url` from the config, or `null`.                                  |
+| Field       | Description                                                                          |
+| ----------- | ------------------------------------------------------------------------------------ |
+| `event`     | `down`, `recovered` or `warning`.                                                    |
+| `monitor`   | The tile's `type`, `key` and `name` (the key when the tile has no name).             |
+| `status`    | The monitor's status: `online`, `offline` or `unknown`.                              |
+| `warnings`  | For `warning` events, the new warnings. Empty otherwise.                             |
+| `since`     | When the monitor entered its current status.                                         |
+| `timestamp` | When the event was detected.                                                         |
+| `title`     | A one-line summary.                                                                  |
+| `message`   | A sentence describing the event.                                                     |
+| `url`       | Deep-link to `<board_url>/monitors/<type>/<key>` when `board_url` is set, or `null`. |
 
 A delivery that fails with a network error, a timeout, `429` or a `5xx` response is retried three times with backoff (1, 2 and 4 seconds), then given up and logged. Other `4xx` responses are not retried. A failed delivery is not sent again later: the alert belongs to the episode.
 
@@ -102,7 +102,7 @@ board_url            = "https://mon.example.com"
 | `warnings`             | boolean          | Send warning messages.                                                                                    | `true`        |
 | `include`              | array of strings | Monitor or group keys to notify about. A group covers all of its members, including nested groups.        | every monitor |
 | `mute`                 | array of strings | Monitor or group keys never to notify about, even when included.                                          | `[]`          |
-| `board_url`            | string           | The board's address, linked from each notification.                                                       | —             |
+| `board_url`            | string           | The board's base URL; notifications deep-link to `<board_url>/monitors/<type>/<key>`.                     | —             |
 
 Keys in `include` and `mute` must be monitor or group keys in the config, so a typo is reported instead of silently muting nothing.
 

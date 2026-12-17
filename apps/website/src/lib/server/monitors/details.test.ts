@@ -47,7 +47,7 @@ describe("monitorWarnings", () => {
     expect(monitorWarnings(website(null), now)).toEqual([])
   })
 
-  it("warns about unhealthy and restarting containers", () => {
+  it("warns about unhealthy, restarting and OOM-killed containers", () => {
     expect(monitorWarnings(container({}), now)).toEqual([])
     expect(monitorWarnings(container({ health: "unhealthy" }), now)).toEqual([
       "Health check failing",
@@ -58,6 +58,12 @@ describe("monitorWarnings", () => {
     expect(monitorWarnings(container({ restarts24h: 1 }), now)).toEqual([
       "Restarted 1 time in 24 h",
     ])
+    expect(
+      monitorWarnings(
+        container({ state: "running", oomKilled: true, exitCode: 137 }),
+        now,
+      ),
+    ).toEqual(["Killed: out of memory"])
   })
 
   it("warns about failed GitHub checks", () => {
@@ -65,9 +71,13 @@ describe("monitorWarnings", () => {
       name,
       status: "completed",
       conclusion,
+      detailsUrl: null,
+      startedAt: null,
+      completedAt: null,
     })
     const github = (checks: ReturnType<typeof check>[]): MonitorDetails => ({
       type: "github",
+      commitHash: "a".repeat(40),
       checks,
     })
     expect(monitorWarnings(github([check("build", "success")]), now)).toEqual(

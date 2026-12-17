@@ -93,10 +93,11 @@ export function monitorSummary(
           )
         : null,
       stat("Image", details.image, details.imageVersion ?? undefined),
-      !running && details.exitCode !== null
+      details.oomKilled ||
+        (details.exitCode !== null && (!running || details.exitCode !== 0))
         ? stat(
             "Last exit code",
-            String(details.exitCode),
+            details.exitCode === null ? "OOM" : String(details.exitCode),
             details.oomKilled ? "killed: out of memory" : undefined,
           )
         : null,
