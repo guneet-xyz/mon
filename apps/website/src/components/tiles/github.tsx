@@ -1,10 +1,8 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
-
 import { MonitorDialog } from "@/components/dialogs/monitor-dialog"
+import { useMonitorTileInfo } from "@/lib/client/hooks/board-snapshot"
 import { githubStatusLine, monitorState } from "@/lib/client/monitor-state"
-import { getMonitorTileInfo } from "@/lib/server/actions/get-monitor-tile-info"
 
 import { BaseTile } from "./_base"
 import { LoadingTile } from "./loading"
@@ -18,12 +16,8 @@ export function GithubTile({
   r_span: number
   c_span: number
 }) {
-  const { data, isFetched } = useQuery({
-    queryKey: ["monitor-config", "github", dbKey],
-    queryFn: async () => await getMonitorTileInfo("github", dbKey),
-  })
-
-  if (!isFetched || !data) {
+  const { data, generatedAt } = useMonitorTileInfo("github", dbKey)
+  if (!data) {
     return <LoadingTile r_span={r_span} c_span={c_span} />
   }
 
@@ -44,7 +38,7 @@ export function GithubTile({
 
   const statusLine = githubStatusLine(data.details)
 
-  const { tone, message } = monitorState(data, "github")
+  const { tone, message } = monitorState(data, "github", generatedAt)
 
   return (
     <MonitorDialog dbKey={dbKey} type="github">

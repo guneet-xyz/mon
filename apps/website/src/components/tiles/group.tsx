@@ -1,23 +1,15 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
 import { CircleHelp, CircleX, Minimize2, TriangleAlert } from "lucide-react"
 
 import { StatusDot } from "@/components/status-dot"
+import { useGroupTileInfo } from "@/lib/client/hooks/board-snapshot"
 import type { Subgrid } from "@/lib/client/tile-generation"
-import { getGroupTileInfo } from "@/lib/server/actions/get-group-tile-info"
 import { groupMessage, upCount, type Tone } from "@/lib/tile-state"
 import { cn } from "@/lib/utils"
 
 import { BaseTile } from "./_base"
 import { LoadingTile } from "./loading"
-
-function useGroupInfo(dbKey: string) {
-  return useQuery({
-    queryKey: ["group-config", dbKey],
-    queryFn: async () => await getGroupTileInfo(dbKey),
-  })
-}
 
 export function GroupTile({
   dbKey,
@@ -30,8 +22,8 @@ export function GroupTile({
   c_span: number
   onExpand: () => void
 }) {
-  const { data, isFetched } = useGroupInfo(dbKey)
-  if (!isFetched || !data) {
+  const data = useGroupTileInfo(dbKey)
+  if (!data) {
     return <LoadingTile r_span={r_span} c_span={c_span} />
   }
 
@@ -92,7 +84,7 @@ export function ExpandedGroupTile({
   onCollapse: () => void
   children: React.ReactNode
 }) {
-  const { data } = useGroupInfo(dbKey)
+  const data = useGroupTileInfo(dbKey)
   // Blank until loaded rather than the raw key.
   const name = data ? (data.config.name ?? data.config.key) : ""
   const Icon = data && data.tone !== "ok" ? HEADER_ICON[data.tone] : null

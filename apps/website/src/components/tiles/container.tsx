@@ -1,10 +1,8 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
-
 import { MonitorDialog } from "@/components/dialogs/monitor-dialog"
+import { useMonitorTileInfo } from "@/lib/client/hooks/board-snapshot"
 import { monitorState } from "@/lib/client/monitor-state"
-import { getMonitorTileInfo } from "@/lib/server/actions/get-monitor-tile-info"
 
 import { BaseTile } from "./_base"
 import { LoadingTile } from "./loading"
@@ -18,11 +16,8 @@ export function ContainerTile({
   r_span: number
   c_span: number
 }) {
-  const { data, isFetched } = useQuery({
-    queryKey: ["monitor-config", "container", dbKey],
-    queryFn: async () => await getMonitorTileInfo("container", dbKey),
-  })
-  if (!isFetched || !data) {
+  const { data, generatedAt } = useMonitorTileInfo("container", dbKey)
+  if (!data) {
     return <LoadingTile r_span={r_span} c_span={c_span} />
   }
 
@@ -40,7 +35,7 @@ export function ContainerTile({
     orientation = "vertical"
   }
 
-  const { tone, message } = monitorState(data, "container")
+  const { tone, message } = monitorState(data, "container", generatedAt)
 
   return (
     <MonitorDialog type="container" dbKey={dbKey}>

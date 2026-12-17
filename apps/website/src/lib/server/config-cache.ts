@@ -20,9 +20,12 @@ export type ConfigState =
   | { config: null; error: ConfigLoadError }
 
 export class ConfigUnavailableError extends Error {
+  public readonly summary: string
+
   constructor(summary: string) {
     super(`No valid config has loaded yet: ${summary}`)
     this.name = "ConfigUnavailableError"
+    this.summary = summary
   }
 }
 

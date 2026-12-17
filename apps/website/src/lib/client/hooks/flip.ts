@@ -1,6 +1,8 @@
 "use client"
 
-import { useLayoutEffect, useRef, type RefObject } from "react"
+import { useRef, type RefObject } from "react"
+
+import { useIsomorphicLayoutEffect } from "./isomorphic-layout-effect"
 
 const DURATION_MS = 320
 const EASING = "cubic-bezier(0.2, 0, 0, 1)"
@@ -24,7 +26,7 @@ export function useFlipAnimation(
   const rects = useRef(new Map<string, DOMRect>())
   const lastTrigger = useRef(trigger)
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const grid = ref.current
     if (!grid) return
     const animate =

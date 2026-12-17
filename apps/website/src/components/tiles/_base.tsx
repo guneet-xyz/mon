@@ -1,10 +1,11 @@
 "use client"
 
 import { CircleHelp, CircleX, TriangleAlert } from "lucide-react"
-import { Fragment, useLayoutEffect, useRef, useState } from "react"
+import { Fragment, useRef, useState } from "react"
 
 import { DynamicIcon } from "@/components/dynamic-icon"
 import { StatusDot } from "@/components/status-dot"
+import { useIsomorphicLayoutEffect } from "@/lib/client/hooks/isomorphic-layout-effect"
 import {
   initialTitle,
   SQUEEZE_SCALES,
@@ -134,7 +135,7 @@ export function BaseTile({
   const [topFits, setTopFits] = useState(true)
   const [height, setHeight] = useState<Height>("tall")
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const root = rootRef.current
     const middle = middleRef.current
     const measure = measureRef.current
