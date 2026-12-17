@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.0](https://github.com/guneet-xyz/mon/compare/v0.11.3...v0.12.0) (2026-12-17)
+
+
+### Features
+
+* **website:** add details chrome tile, Details navbar, and dense /details overview ([#111](https://github.com/guneet-xyz/mon/issues/111)) ([c8d9776](https://github.com/guneet-xyz/mon/commit/c8d9776cf080c8e44b6790d78a0325ee9aa8cd4e))
+* **website:** add full monitor detail page, unlocked telemetry, uptime ribbon, and notification deep-links ([#112](https://github.com/guneet-xyz/mon/issues/112)) ([39fb2f4](https://github.com/guneet-xyz/mon/commit/39fb2f4e8211441d984b7674256896a6dbf2b31c))
+* **website:** preload board snapshot via SSR and batched SQL queries ([#109](https://github.com/guneet-xyz/mon/issues/109)) ([290810d](https://github.com/guneet-xyz/mon/commit/290810de19f51b4b64bf7a015450672e196ebe03))
+
 ## [0.11.3](https://github.com/guneet-xyz/mon/compare/v0.11.2...v0.11.3) (2026-12-16)
 
 
