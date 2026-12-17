@@ -82,7 +82,10 @@ export function useMonitorTileInfo<T extends MonitorTile["type"]>(
   dbKey: string,
 ): { data: MonitorTileInfo<T> | null; generatedAt: Date } {
   const { snapshot, generatedAt } = useCurrentBoardSnapshot()
-  const raw = snapshot.monitors[`${type}:${dbKey}`]
+  const id = `${type}:${dbKey}`
+  const raw = Object.hasOwn(snapshot.monitors, id)
+    ? snapshot.monitors[id]
+    : undefined
   return {
     data: isMonitorTileInfoOfType(raw, type) ? raw : null,
     generatedAt,
@@ -91,5 +94,7 @@ export function useMonitorTileInfo<T extends MonitorTile["type"]>(
 
 export function useGroupTileInfo(dbKey: string): GroupTileInfo | null {
   const { snapshot } = useCurrentBoardSnapshot()
-  return snapshot.groups[dbKey] ?? null
+  return Object.hasOwn(snapshot.groups, dbKey)
+    ? (snapshot.groups[dbKey] ?? null)
+    : null
 }

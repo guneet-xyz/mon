@@ -1,6 +1,7 @@
 import {
   getGroupMembers,
-  getMonitorTiles,
+  isMonitorTile,
+  isTileOnGrid,
   monitorIntervalSeconds,
   toPublicConfig,
   toPublicTile,
@@ -471,8 +472,49 @@ function buildMonitorState(
   }
 }
 
+// Walks from on-grid tiles through group membership transitively so only
+// monitors and groups reachable on the public board are queried and returned.
+// Ungrouped `hidden = true` monitors (e.g. alert-only) and unreachable
+// `hidden = true` groups are excluded from DB queries and BoardSnapshot.
+function collectReachableBoardTiles(config: Config): {
+  monitors: MonitorTile[]
+  groups: GroupTile[]
+} {
+  const reachableMonitors = new Map<string, MonitorTile>()
+  const reachableGroups = new Map<string, GroupTile>()
+
+  const visit = (tile: MonitorTile | GroupTile) => {
+    if (tile.type === "group") {
+      if (reachableGroups.has(tile.key)) return
+      reachableGroups.set(tile.key, tile)
+      for (const member of getGroupMembers(config, tile)) {
+        visit(member)
+      }
+      return
+    }
+    const id = monitorSnapshotKey(tile.type, tile.key)
+    // Match findMonitor() first-match semantics if duplicate (type, key) exist.
+    if (!reachableMonitors.has(id)) {
+      reachableMonitors.set(id, tile)
+    }
+  }
+
+  for (const tile of config.tiles) {
+    if (!isTileOnGrid(config, tile)) continue
+    if (isMonitorTile(tile) || tile.type === "group") {
+      visit(tile)
+    }
+  }
+
+  return {
+    monitors: [...reachableMonitors.values()],
+    groups: [...reachableGroups.values()],
+  }
+}
+
 function computeGroupRollups(
   config: Config,
+  reachableGroups: GroupTile[],
   monitors: Record<string, MonitorTileInfo>,
 ): Record<string, GroupTileInfo> {
   // The distinct monitors in a group, nested groups included. The schema
@@ -515,8 +557,7 @@ function computeGroupRollups(
   }
 
   const groups: Record<string, GroupTileInfo> = {}
-  for (const tile of config.tiles) {
-    if (tile.type !== "group") continue
+  for (const tile of reachableGroups) {
     groups[tile.key] = {
       config: toPublicTile(tile),
       ...summaryOf(tile),
@@ -537,7 +578,8 @@ export async function buildBoardSnapshot(
   error: ConfigLoadError | null,
   now = new Date(),
 ): Promise<BoardSnapshot> {
-  const monitorTiles = getMonitorTiles(config)
+  const { monitors: monitorTiles, groups: reachableGroups } =
+    collectReachableBoardTiles(config)
 
   const uniqueKeys = (type: MonitorTile["type"]): string[] => [
     ...new Set(
@@ -685,10 +727,20 @@ export async function buildBoardSnapshot(
     throw new Error(`Unsupported monitor type`)
   }
 
-  const groups = computeGroupRollups(config, monitors)
+  const groups = computeGroupRollups(config, reachableGroups, monitors)
+  const publicConfig = toPublicConfig(config)
+  const reachableGroupKeys = new Set(reachableGroups.map((group) => group.key))
+  const publicGroups = Object.fromEntries(
+    Object.entries(publicConfig.groups).filter(([key]) =>
+      reachableGroupKeys.has(key),
+    ),
+  )
 
   return {
-    config: toPublicConfig(config),
+    config: {
+      ...publicConfig,
+      groups: publicGroups,
+    },
     configError: error
       ? { summary: error.summary, since: error.since.toISOString() }
       : null,

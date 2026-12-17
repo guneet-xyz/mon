@@ -554,11 +554,21 @@ beforeAll(async () => {
     },
   ])
 
-  // Historical rows on an extra host key so Postgres prefers index probes.
+  // Historical rows on extra host & GitHub keys so Postgres prefers index probes.
   await testDb.db.$client.unsafe(`
     INSERT INTO mon_host_ping (key, timestamp, latency)
     SELECT 'host-hist', timestamptz '2026-11-01T00:00:00Z' + (g * interval '1 minute'), 5.0
     FROM generate_series(1, 2000) AS g
+  `)
+  await testDb.db.$client.unsafe(`
+    INSERT INTO mon_github_ping (key, timestamp, commit_hash, check_run_id)
+    SELECT
+      'gh-hist',
+      timestamptz '2026-11-01T00:00:00Z' + (g * interval '1 minute'),
+      'sha-hist',
+      c.id
+    FROM generate_series(1, 2000) AS g
+    CROSS JOIN (VALUES (9001), (9002)) AS c(id)
   `)
   await testDb.db.$client.unsafe(
     "ANALYZE mon_host_ping; ANALYZE mon_website_ping; ANALYZE mon_container_ping; ANALYZE mon_system_ping; ANALYZE mon_github_ping; ANALYZE mon_github_check_run;",
@@ -738,30 +748,165 @@ describe("getBoardSnapshot batched SQL snapshot", () => {
     }
   })
 
-  it("uses composite index probes for UNNEST LATERAL queries without sequential scans", async () => {
-    const hostSql = snapshot.buildBatchedHostQuery(["host-ok", "host-hist"])
-    // Compile via Drizzle dialect to inspect the exact SQL & params.
-    const compiled = (
-      testDb.db as unknown as {
-        dialect: {
-          sqlToQuery: (q: unknown) => { sql: string; params: unknown[] }
-        }
-      }
-    ).dialect.sqlToQuery(hostSql)
-    const rows = await testDb.db.$client.unsafe<
-      Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }>
-    >(
-      `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${compiled.sql}`,
-      compiled.params as never[],
+  it("excludes ungrouped hidden monitors and unreachable hidden groups while keeping hidden members of visible groups", async () => {
+    const visibilityConfig = ConfigSchema.parse({
+      tiles: [
+        // Ungrouped hidden monitors (e.g. alert-only): never queried or exposed.
+        {
+          type: "host",
+          key: "secret-alert-host",
+          name: "Secret Alert Host",
+          address: "10.99.99.99",
+          hidden: true,
+        },
+        {
+          type: "website",
+          key: "site-ok",
+          name: "Secret Alert Website",
+          url: "https://internal-secret.example.com",
+          hidden: true,
+        },
+        // Unreachable hidden group + hidden monitor only referenced by it.
+        {
+          type: "container",
+          key: "ctr-restarts",
+          name: "Secret Hidden Container",
+          container_name: "secret-ctr",
+          hidden: true,
+        },
+        {
+          type: "group",
+          key: "grp-secret-hidden",
+          name: "Secret Hidden Group",
+          hidden: true,
+          members: ["ctr-restarts"],
+        },
+        // Visible on-grid group containing a direct hidden monitor AND a
+        // hidden nested group whose member is also hidden.
+        {
+          type: "host",
+          key: "host-ok",
+          name: "Grouped Hidden Host",
+          address: "192.0.2.1",
+          hidden: true,
+        },
+        {
+          type: "host",
+          key: "host-down",
+          name: "Nested Hidden Host",
+          address: "192.0.2.2",
+          hidden: true,
+        },
+        {
+          type: "group",
+          key: "grp-nested-hidden",
+          name: "Nested Hidden Group",
+          hidden: true,
+          members: ["host-down"],
+        },
+        {
+          type: "group",
+          key: "grp-visible",
+          name: "Visible Group",
+          members: ["host-ok", "grp-nested-hidden"],
+        },
+      ],
+    })
+
+    // Only the reachable host monitors should be queried (1 query); neither the
+    // ungrouped hidden website nor the unreachable hidden group's container
+    // should trigger SQL queries!
+    const { value: board, queries } = await countQueries(() =>
+      snapshot.buildBoardSnapshot(visibilityConfig, null, now),
     )
-    const nodes = collectPlanNodes(rows[0]!["QUERY PLAN"][0]!.Plan)
-    const pingScans = nodes.filter(
+    expect(queries).toBe(1)
+
+    // Unreachable hidden monitors and groups are absent from BoardSnapshot.
+    expect(Object.keys(board.monitors).sort()).toEqual([
+      "host:host-down",
+      "host:host-ok",
+    ])
+    expect(Object.keys(board.groups).sort()).toEqual([
+      "grp-nested-hidden",
+      "grp-visible",
+    ])
+    expect(Object.keys(board.config.groups).sort()).toEqual([
+      "grp-nested-hidden",
+      "grp-visible",
+    ])
+
+    const serialized = JSON.stringify(board)
+    expect(serialized).not.toContain("secret-alert-host")
+    expect(serialized).not.toContain("Secret Alert Host")
+    expect(serialized).not.toContain("10.99.99.99")
+    expect(serialized).not.toContain("Secret Alert Website")
+    expect(serialized).not.toContain("internal-secret.example.com")
+    expect(serialized).not.toContain("grp-secret-hidden")
+    expect(serialized).not.toContain("Secret Hidden Group")
+    expect(serialized).not.toContain("Secret Hidden Container")
+
+    // Reachable hidden members (direct and nested) have live data and rollups.
+    expect(board.monitors["host:host-ok"]?.status).toBe("online")
+    expect(board.monitors["host:host-down"]?.status).toBe("offline")
+    expect(board.groups["grp-nested-hidden"]?.summary).toMatchObject({
+      total: 1,
+      down: 1,
+    })
+    expect(board.groups["grp-visible"]?.summary).toMatchObject({
+      total: 2,
+      up: 1,
+      down: 1,
+    })
+  })
+
+  it("uses composite index probes for UNNEST LATERAL queries without sequential scans", async () => {
+    const explainSql = async (query: unknown) => {
+      // Compile via Drizzle dialect to inspect the exact SQL & params.
+      const compiled = (
+        testDb.db as unknown as {
+          dialect: {
+            sqlToQuery: (q: unknown) => { sql: string; params: unknown[] }
+          }
+        }
+      ).dialect.sqlToQuery(query)
+      const rows = await testDb.db.$client.unsafe<
+        Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }>
+      >(
+        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${compiled.sql}`,
+        compiled.params as never[],
+      )
+      return collectPlanNodes(rows[0]!["QUERY PLAN"][0]!.Plan)
+    }
+
+    const hostNodes = await explainSql(
+      snapshot.buildBatchedHostQuery(["host-ok", "host-hist"]),
+    )
+    const hostScans = hostNodes.filter(
       (n) => n["Relation Name"] === "mon_host_ping",
     )
-    expect(pingScans.length).toBeGreaterThan(0)
-    expect(pingScans.some((n) => n["Node Type"] === "Seq Scan")).toBe(false)
+    expect(hostScans.length).toBeGreaterThan(0)
+    expect(hostScans.some((n) => n["Node Type"] === "Seq Scan")).toBe(false)
     expect(
-      pingScans.some((n) => n["Index Name"] === "hosts_key_timestamp_idx"),
+      hostScans.some((n) => n["Index Name"] === "hosts_key_timestamp_idx"),
+    ).toBe(true)
+
+    const githubNodes = await explainSql(
+      snapshot.buildBatchedGithubQuery(["gh-partial", "gh-hist"]),
+    )
+    const githubScans = githubNodes.filter(
+      (n) => n["Relation Name"] === "mon_github_ping",
+    )
+    expect(githubScans.length).toBeGreaterThan(0)
+    expect(githubScans.some((n) => n["Node Type"] === "Seq Scan")).toBe(false)
+    expect(
+      githubScans.some(
+        (n) => n["Index Name"] === "github_ping_key_timestamp_idx",
+      ),
+    ).toBe(true)
+    expect(
+      githubScans.some(
+        (n) => n["Index Name"] === "github_ping_key_commit_timestamp_idx",
+      ),
     ).toBe(true)
   })
 
