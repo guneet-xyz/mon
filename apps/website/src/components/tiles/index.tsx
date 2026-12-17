@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils"
 
 import { AgentTile } from "./agent"
 import { ContainerTile } from "./container"
+import { DetailsTile } from "./details"
 import { EmptyTile } from "./empty"
 import { GithubTile } from "./github"
 import { ExpandedGroupTile, GroupTile } from "./group"
@@ -147,6 +148,20 @@ export function Tile({
     return (
       <Container {...tile.location} flipId={flipId} enterDelay={enterDelay}>
         <ThemeTile />
+      </Container>
+    )
+  }
+
+  if (tile.type === "details") {
+    return (
+      <Container {...tile.location} flipId={flipId} enterDelay={enterDelay}>
+        <DetailsTile
+          r_span={tile.location.row_span}
+          c_span={tile.location.col_span}
+          name={tile.name}
+          short_name={tile.short_name}
+          icon={tile.icon}
+        />
       </Container>
     )
   }

@@ -3,9 +3,11 @@ import { describe, expect, test } from "bun:test"
 
 import {
   ConfigSchema,
+  DetailsTileSchema,
   findMonitor,
   getAgentAssignments,
   getGroupMembers,
+  isMonitorTile,
   isTileOnGrid,
   monitorIntervalSeconds,
   toPublicConfig,
@@ -160,6 +162,7 @@ describe("getAgentAssignments", () => {
       { type: "website", key: "w1", url: "https://a.com", agent: "edge" },
       { type: "logo" },
       { type: "theme" },
+      { type: "details" },
       {
         type: "empty",
         row_start: 1,
@@ -736,5 +739,66 @@ describe("monitorIntervalSeconds", () => {
       ConfigSchema.parse({ options: { ping_interval_ms: ms } })
     expect(monitorIntervalSeconds(options(6_400), {})).toBe(6)
     expect(monitorIntervalSeconds(options(100), {})).toBe(1)
+  })
+})
+
+describe("DetailsTileSchema", () => {
+  test("parses a minimal details chrome tile", () => {
+    const tile = DetailsTileSchema.parse({ type: "details" })
+    expect(tile).toEqual({ type: "details" })
+  })
+
+  test("parses optional display and grid placement fields", () => {
+    const config = ConfigSchema.parse({
+      tiles: [
+        {
+          type: "details",
+          name: "Fleet Overview",
+          short_name: "Fleet",
+          icon: "mdi:table",
+          row_start: 1,
+          col_start: -2,
+          row_span: 1,
+          col_span: 2,
+        },
+      ],
+    })
+    const tile = config.tiles[0]!
+    expect(tile).toEqual({
+      type: "details",
+      name: "Fleet Overview",
+      short_name: "Fleet",
+      icon: "mdi:table",
+      row_start: 1,
+      col_start: -2,
+      row_span: 1,
+      col_span: 2,
+    })
+    expect(isMonitorTile(tile)).toBe(false)
+    expect(isTileOnGrid(config, tile)).toBe(true)
+  })
+
+  test("toPublicTile and toPublicConfig preserve details tile fields cleanly", () => {
+    const config = ConfigSchema.parse({
+      agents: { default: { token_hash: sha256("secret") } },
+      tiles: [
+        {
+          type: "details",
+          name: "All Monitors",
+          short_name: "Details",
+          icon: "mdi:view-list",
+          col_start: -2,
+          row_start: 1,
+        },
+      ],
+    })
+    const source = config.tiles[0]!
+    if (source.type !== "details") throw new Error("expected details tile")
+    const pubTile = toPublicTile(source)
+    expect(pubTile).toEqual(source)
+    expect(pubTile).not.toBe(source)
+
+    const pubConfig = toPublicConfig(config)
+    expect(pubConfig.tiles).toEqual([source])
   })
 })

@@ -21,6 +21,11 @@ hide_grouped_tiles = true
 type = "logo"
 
 [[tiles]]
+type = "details"
+row_start = 1
+col_start = -2
+
+[[tiles]]
 type = "theme"
 
 [[tiles]]
@@ -241,6 +246,18 @@ async function open(
   await page.waitForTimeout(800)
 }
 
+async function openDetails(page: Page, theme: "light" | "dark") {
+  await page.addInitScript((t) => {
+    localStorage.setItem("theme", t)
+  }, theme)
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: theme })
+  await page.goto("/details")
+  await page.getByTestId("details-navbar").waitFor()
+  await page.waitForLoadState("networkidle")
+  await page.locator("[data-loading]").first().waitFor({ state: "detached" })
+  await page.waitForTimeout(500)
+}
+
 async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(OUT, `${name}.png`) })
 }
@@ -264,6 +281,15 @@ test("board tour", async ({ browser }) => {
       const page = await browser.newPage({ viewport })
       await open(page, theme)
       await shot(page, `${next()}-board-${size}-${theme}`)
+      await page.close()
+    }
+  }
+
+  for (const [size, viewport] of Object.entries(VIEWPORTS)) {
+    for (const theme of ["light", "dark"] as const) {
+      const page = await browser.newPage({ viewport })
+      await openDetails(page, theme)
+      await shot(page, `${next()}-details-${size}-${theme}`)
       await page.close()
     }
   }

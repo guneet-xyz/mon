@@ -130,6 +130,14 @@ row_start = 4
 row_span = 1
 col_start = 1
 col_span = 1
+
+[[tiles]]
+type = "details"
+name = "Details"
+row_start = 5
+row_span = 1
+col_start = 1
+col_span = 1
 `
     writeFileSync(configPath, tomlContent, "utf-8")
 

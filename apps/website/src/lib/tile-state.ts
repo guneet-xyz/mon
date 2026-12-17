@@ -1,5 +1,8 @@
 import type { MonitorStatus } from "@/lib/server/monitors/status"
 
+export const CERT_WARNING_DAYS = 14
+export const USAGE_WARNING_PERCENT = 90
+
 // How a tile looks: "down" and "warning" need attention, "unknown" has no
 // fresh data, "ok" is healthy. Used by monitor and group tiles alike.
 export type Tone = "ok" | "warning" | "down" | "unknown"

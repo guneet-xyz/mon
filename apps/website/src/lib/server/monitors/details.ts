@@ -8,13 +8,16 @@ import {
 } from "@mon/db/schema"
 
 import { db } from "@/lib/server/db"
-import { diskLabel } from "@/lib/tile-state"
+import {
+  CERT_WARNING_DAYS,
+  diskLabel,
+  USAGE_WARNING_PERCENT,
+} from "@/lib/tile-state"
 
 import { getLatestGithubPingAndRuns } from "./github"
 import type { LatestCheck } from "./status"
 
-export const CERT_WARNING_DAYS = 14
-export const USAGE_WARNING_PERCENT = 90
+export { CERT_WARNING_DAYS, USAGE_WARNING_PERCENT }
 const DAY_MS = 24 * 60 * 60 * 1000
 const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "action_required"])
 
