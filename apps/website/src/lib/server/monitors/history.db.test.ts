@@ -977,3 +977,462 @@ describe("monitor detail page SQL queries (unlocked telemetry, ribbon, recent ch
     }
   })
 })
+
+describe("getGithubCommitHistory bounded query semantics and plans", () => {
+  type PlanNode = {
+    "Node Type": string
+    "Relation Name"?: string
+    "Index Name"?: string
+    "Sort Method"?: string
+    "Actual Rows": number
+    "Actual Loops": number
+    "Temp Written Blocks"?: number
+    Plans?: PlanNode[]
+  }
+
+  function collectPlanNodes(node: PlanNode): PlanNode[] {
+    return [node, ...(node.Plans ?? []).flatMap(collectPlanNodes)]
+  }
+
+  function hasRelation(node: PlanNode, relation: string): boolean {
+    return collectPlanNodes(node).some((n) => n["Relation Name"] === relation)
+  }
+
+  function checkRunJoinRows(nodes: PlanNode[]): number {
+    const joinNodes = nodes.filter(
+      (n) =>
+        (n["Node Type"] === "Nested Loop" ||
+          n["Node Type"] === "Hash Join" ||
+          n["Node Type"] === "Merge Join") &&
+        (n.Plans ?? []).some((child) =>
+          hasRelation(child, "mon_github_check_run"),
+        ),
+    )
+    expect(joinNodes.length).toBeGreaterThan(0)
+    return Math.max(
+      ...joinNodes.map((n) => n["Actual Rows"] * n["Actual Loops"]),
+    )
+  }
+
+  async function explainCommitHistory(
+    key: string,
+    range: History.HistoryRange,
+    limit = 20,
+  ) {
+    const query = history.buildGithubCommitHistoryQuery(key, range, now, limit)
+    const compiled = (
+      testDb.db as unknown as {
+        dialect: {
+          sqlToQuery: (q: unknown) => { sql: string; params: unknown[] }
+        }
+      }
+    ).dialect.sqlToQuery(query)
+    const rows = await testDb.db.$client.unsafe<
+      Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }>
+    >(
+      `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${compiled.sql}`,
+      compiled.params as never[],
+    )
+    return collectPlanNodes(rows[0]!["QUERY PLAN"][0]!.Plan)
+  }
+
+  beforeAll(async () => {
+    await testDb.db.insert(githubCheckRun).values([
+      {
+        id: 9101,
+        name: "build",
+        status: "completed",
+        conclusion: "success",
+      },
+      {
+        id: 9102,
+        name: "test",
+        status: "completed",
+        conclusion: "failure",
+      },
+      {
+        id: 9103,
+        name: "lint",
+        status: "completed",
+        conclusion: "skipped",
+      },
+      {
+        id: 9104,
+        name: "deploy",
+        status: "completed",
+        conclusion: "cancelled",
+      },
+      {
+        id: 9105,
+        name: "e2e",
+        status: "in_progress",
+        conclusion: null,
+      },
+      {
+        id: 9106,
+        name: "typecheck",
+        status: "completed",
+        conclusion: "neutral",
+      },
+      // Re-run of "test" with a higher GitHub check run id that succeeded.
+      {
+        id: 9202,
+        name: "test",
+        status: "completed",
+        conclusion: "success",
+      },
+    ])
+
+    await testDb.db.insert(githubPings).values([
+      // Commit A: partial poll at at(40) after full poll at at(45) with an
+      // interleaved error ping at at(42) and a cancelled ("other") check.
+      {
+        key: "gh-ch-sem",
+        timestamp: at(45),
+        commitHash: "aaaa111",
+        checkRunId: 9101,
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(45),
+        commitHash: "aaaa111",
+        checkRunId: 9102,
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(45),
+        commitHash: "aaaa111",
+        checkRunId: 9104,
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(42),
+        error: "GitHub API 502",
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(40),
+        commitHash: "aaaa111",
+        checkRunId: 9101,
+      },
+
+      // Commit B: cross-poll partial re-run ("test" switches 9102 -> 9202 at
+      // at(30) while "build" stays at at(35)).
+      {
+        key: "gh-ch-sem",
+        timestamp: at(35),
+        commitHash: "bbbb222",
+        checkRunId: 9101,
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(35),
+        commitHash: "bbbb222",
+        checkRunId: 9102,
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(30),
+        commitHash: "bbbb222",
+        checkRunId: 9202,
+      },
+
+      // Commit C: same-timestamp re-run tie-break (r.id DESC picks 9202 over 9102).
+      {
+        key: "gh-ch-sem",
+        timestamp: at(20),
+        commitHash: "cccc333",
+        checkRunId: 9102,
+      },
+      {
+        key: "gh-ch-sem",
+        timestamp: at(20),
+        commitHash: "cccc333",
+        checkRunId: 9202,
+      },
+
+      // Commit D: older than 30d -> excluded from all ranges.
+      {
+        key: "gh-ch-sem",
+        timestamp: at(40 * DAY),
+        commitHash: "dddd444",
+        checkRunId: 9101,
+      },
+
+      // Trailing error ping after commits must not drop commit history.
+      {
+        key: "gh-ch-sem",
+        timestamp: at(5),
+        error: "GitHub API 503",
+      },
+
+      // Range-boundary partial poll: full poll 26h ago (outside 24h, inside 7d),
+      // partial poll 1h ago (inside 24h).
+      {
+        key: "gh-ch-boundary",
+        timestamp: at(26 * 60),
+        commitHash: "edge111",
+        checkRunId: 9101,
+      },
+      {
+        key: "gh-ch-boundary",
+        timestamp: at(26 * 60),
+        commitHash: "edge111",
+        checkRunId: 9102,
+      },
+      {
+        key: "gh-ch-boundary",
+        timestamp: at(60),
+        commitHash: "edge111",
+        checkRunId: 9101,
+      },
+    ])
+
+    // Large multi-thousand-row 30d datasets for EXPLAIN ANALYZE verification:
+    // 1. Single commit polled 2,500 times x 6 checks = 15,000 rows over 30d.
+    await testDb.db.$client.unsafe(`
+      INSERT INTO mon_github_ping (key, timestamp, commit_hash, check_run_id)
+      SELECT
+        'gh-ch-perf-single',
+        timestamptz '2026-10-15T00:00:00Z' + (g * interval '15 minutes'),
+        'single0000000000000000000000000000000001',
+        c.id
+      FROM generate_series(1, 2500) AS g
+      CROSS JOIN (VALUES (9101), (9102), (9103), (9104), (9105), (9106)) AS c(id)
+    `)
+
+    // 2. 30 distinct commits (> limit 20) x 100 polls x 6 checks = 18,000 rows over 30d.
+    await testDb.db.$client.unsafe(`
+      INSERT INTO mon_github_ping (key, timestamp, commit_hash, check_run_id)
+      SELECT
+        'gh-ch-perf-multi',
+        timestamptz '2026-10-15T00:00:00Z' + (((cm - 1) * 100 + g) * interval '10 minutes'),
+        'multi' || lpad(cm::text, 35, '0'),
+        c.id
+      FROM generate_series(1, 30) AS cm
+      CROSS JOIN generate_series(1, 100) AS g
+      CROSS JOIN (VALUES (9101), (9102), (9103), (9104), (9105), (9106)) AS c(id)
+    `)
+
+    // 3. 1,000 error-only pings (commit_hash IS NULL).
+    await testDb.db.$client.unsafe(`
+      INSERT INTO mon_github_ping (key, timestamp, error)
+      SELECT
+        'gh-ch-perf-err',
+        timestamptz '2026-11-01T00:00:00Z' + (g * interval '1 minute'),
+        'GitHub API 503'
+      FROM generate_series(1, 1000) AS g
+    `)
+
+    await testDb.db.$client.unsafe(
+      "ANALYZE mon_github_ping; ANALYZE mon_github_check_run;",
+    )
+  })
+
+  it("handles ordering, limits, re-runs, partial polls, error pings, range boundaries, and 0 rows", async () => {
+    expect(
+      await history.getGithubCommitHistory("gh-ch-missing", "30d", now),
+    ).toEqual([])
+    expect(
+      await history.getGithubCommitHistory("gh-ch-sem", "24h", now, 0),
+    ).toEqual([])
+    expect(
+      await history.getGithubCommitHistory("gh-ch-perf-err", "30d", now),
+    ).toEqual([])
+
+    const all = await history.getGithubCommitHistory("gh-ch-sem", "30d", now)
+    expect(all).toEqual([
+      {
+        commitHash: "cccc333",
+        latestTimestamp: at(20),
+        total: 1,
+        passed: 1,
+        failed: 0,
+        running: 0,
+        other: 0,
+      },
+      {
+        commitHash: "bbbb222",
+        latestTimestamp: at(30),
+        total: 2,
+        passed: 2,
+        failed: 0,
+        running: 0,
+        other: 0,
+      },
+      {
+        commitHash: "aaaa111",
+        latestTimestamp: at(40),
+        total: 3,
+        passed: 1,
+        failed: 1,
+        running: 0,
+        other: 1,
+      },
+    ])
+
+    // Limit returns only the most recent N commits.
+    expect(
+      await history.getGithubCommitHistory("gh-ch-sem", "30d", now, 2),
+    ).toEqual(all.slice(0, 2))
+
+    // Range boundary: 24h excludes the 26h-old poll; 7d includes both polls.
+    expect(
+      await history.getGithubCommitHistory("gh-ch-boundary", "24h", now),
+    ).toEqual([
+      {
+        commitHash: "edge111",
+        latestTimestamp: at(60),
+        total: 1,
+        passed: 1,
+        failed: 0,
+        running: 0,
+        other: 0,
+      },
+    ])
+    expect(
+      await history.getGithubCommitHistory("gh-ch-boundary", "7d", now),
+    ).toEqual([
+      {
+        commitHash: "edge111",
+        latestTimestamp: at(60),
+        total: 2,
+        passed: 1,
+        failed: 1,
+        running: 0,
+        other: 0,
+      },
+    ])
+  })
+
+  it("bounds scans, joins, and sorts on 15,000-row single-commit 30d history", async () => {
+    const commits = await history.getGithubCommitHistory(
+      "gh-ch-perf-single",
+      "30d",
+      now,
+      20,
+    )
+    expect(commits).toEqual([
+      {
+        commitHash: "single0000000000000000000000000000000001",
+        latestTimestamp: new Date(
+          new Date("2026-10-15T00:00:00.000Z").getTime() + 2500 * 15 * 60_000,
+        ),
+        total: 6,
+        passed: 3,
+        failed: 1,
+        running: 1,
+        other: 1,
+      },
+    ])
+
+    const nodes = await explainCommitHistory("gh-ch-perf-single", "30d", 20)
+    const pingScans = nodes.filter(
+      (n) => n["Relation Name"] === "mon_github_ping",
+    )
+    expect(pingScans.length).toBeGreaterThan(0)
+    expect(pingScans.some((n) => n["Node Type"] === "Seq Scan")).toBe(false)
+    expect(
+      pingScans.some(
+        (n) => n["Index Name"] === "github_ping_key_commit_timestamp_idx",
+      ),
+    ).toBe(true)
+
+    const totalPingRows = pingScans.reduce(
+      (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+      0,
+    )
+    // 1 commit seek + 1 prev-poll seek + 12 rows (2 polls x 6 checks) = 14 rows out of 15,000.
+    expect(totalPingRows).toBeLessThanOrEqual(40)
+    // Join to mon_github_check_run processes only the 2-poll window (12 rows), never 15,000.
+    expect(checkRunJoinRows(nodes)).toBeLessThanOrEqual(24)
+
+    const sortNodes = nodes.filter((n) => n["Node Type"] === "Sort")
+    expect(
+      sortNodes.some((n) =>
+        (n["Sort Method"] ?? "").toLowerCase().includes("external"),
+      ),
+    ).toBe(false)
+    expect(nodes.some((n) => (n["Temp Written Blocks"] ?? 0) > 0)).toBe(false)
+    const maxSortRows = Math.max(
+      0,
+      ...sortNodes.map((n) => n["Actual Rows"] * n["Actual Loops"]),
+    )
+    expect(maxSortRows).toBeLessThanOrEqual(24)
+  })
+
+  it("caps commit selection and bounds joins/sorts on 18,000-row 30-commit 30d history", async () => {
+    const commits = await history.getGithubCommitHistory(
+      "gh-ch-perf-multi",
+      "30d",
+      now,
+      20,
+    )
+    expect(commits).toHaveLength(20)
+    expect(commits[0]).toMatchObject({
+      commitHash: `multi${"30".padStart(35, "0")}`,
+      total: 6,
+      passed: 3,
+      failed: 1,
+      running: 1,
+      other: 1,
+    })
+    expect(commits[19]).toMatchObject({
+      commitHash: `multi${"11".padStart(35, "0")}`,
+      total: 6,
+      passed: 3,
+      failed: 1,
+      running: 1,
+      other: 1,
+    })
+
+    const nodes = await explainCommitHistory("gh-ch-perf-multi", "30d", 20)
+    const pingScans = nodes.filter(
+      (n) => n["Relation Name"] === "mon_github_ping",
+    )
+    expect(pingScans.length).toBeGreaterThan(0)
+    expect(pingScans.some((n) => n["Node Type"] === "Seq Scan")).toBe(false)
+    expect(
+      pingScans.some(
+        (n) => n["Index Name"] === "github_ping_key_commit_timestamp_idx",
+      ),
+    ).toBe(true)
+
+    const totalPingRows = pingScans.reduce(
+      (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+      0,
+    )
+    // 30 distinct commit seeks + 20 prev-poll seeks + 240 rows (20 commits x 2 polls x 6 checks) = 290 rows out of 18,000.
+    expect(totalPingRows).toBeLessThanOrEqual(400)
+    // Join to mon_github_check_run processes at most limit * 2 * checks (240 rows), never 18,000.
+    expect(checkRunJoinRows(nodes)).toBeLessThanOrEqual(300)
+
+    const sortNodes = nodes.filter((n) => n["Node Type"] === "Sort")
+    expect(
+      sortNodes.some((n) =>
+        (n["Sort Method"] ?? "").toLowerCase().includes("external"),
+      ),
+    ).toBe(false)
+    expect(nodes.some((n) => (n["Temp Written Blocks"] ?? 0) > 0)).toBe(false)
+    // Sort feeding DISTINCT ON receives at most limit * 2 * checks (240 rows), never 18,000.
+    const maxSortRows = Math.max(
+      0,
+      ...sortNodes.map((n) => n["Actual Rows"] * n["Actual Loops"]),
+    )
+    expect(maxSortRows).toBeLessThanOrEqual(300)
+  })
+
+  it("short-circuits error-only histories via composite index without scanning error pings", async () => {
+    const nodes = await explainCommitHistory("gh-ch-perf-err", "30d", 20)
+    const pingScans = nodes.filter(
+      (n) => n["Relation Name"] === "mon_github_ping",
+    )
+    expect(pingScans.length).toBeGreaterThan(0)
+    expect(pingScans.some((n) => n["Node Type"] === "Seq Scan")).toBe(false)
+    const totalPingRows = pingScans.reduce(
+      (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+      0,
+    )
+    expect(totalPingRows).toBe(0)
+  })
+})
