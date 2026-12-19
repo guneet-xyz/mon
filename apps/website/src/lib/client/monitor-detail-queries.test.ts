@@ -12,7 +12,7 @@ import type {
 } from "@/lib/server/monitors/detail"
 
 const INITIAL_META: MonitorOverviewMeta = {
-  uptime: { h24: 100, d7: 99.9, d30: 99.8 },
+  uptime: { "24h": 100, "7d": 99.9, "30d": 99.8 },
   firstCheck: new Date("2026-01-01T00:00:00.000Z"),
   recentChecks: [],
 }
