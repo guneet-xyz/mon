@@ -244,13 +244,17 @@ test.describe("Full monitor detail page (/monitors/[type]/[key])", () => {
       await expect(page.getByTestId("uptime-ribbon-bucket")).toHaveCount(60)
       expect(actionPosts).toHaveLength(2)
 
-      // 3. Sibling switcher: hop from Website -> Container (running + OOM killed!) in 1 click.
+      // 3. Sibling switcher: hop from Website -> Container (running + OOM killed!) in 1 click
+      //    without triggering redundant mount refetches.
+      actionPosts.length = 0
       await expect(page.getByTestId("sibling-switcher")).toBeVisible()
       await page
         .getByTestId("sibling-switcher")
         .getByRole("link", { name: "Worker API" })
         .click()
       await page.waitForURL("**/monitors/container/md-ctr-oom")
+      await page.waitForLoadState("networkidle")
+      expect(actionPosts).toHaveLength(0)
       await expect(page.getByTestId("monitor-warnings")).toContainText(
         "Killed: out of memory",
       )
@@ -359,6 +363,125 @@ test.describe("Full monitor detail page (/monitors/[type]/[key])", () => {
       expect(consoleErrors).toEqual([])
       expect(pageErrors).toEqual([])
       await phone.close()
+      await page.close()
+    } finally {
+      await sql.end()
+    }
+  })
+
+  test("coordinates periodic 60s, visibilitychange, and manual refreshes through BoardSnapshot without duplicate Server Action POSTs", async ({
+    browser,
+  }) => {
+    const runtime = getRuntime()
+    const sql = postgres(runtime.databaseUrl, { onnotice: () => undefined })
+    const now = Date.now()
+    const ago = (ms: number) => new Date(now - ms)
+
+    try {
+      await sql`delete from mon_website_ping where key = 'md-site-head'`
+      await sql`insert into mon_website_ping (key, agent_id, timestamp, latency, error, status_code, redirect_location, cert_expires_at) values
+        ('md-site-head', ${INTERNAL_AGENT}, ${ago(4 * HOUR_MS)}, 90, null, 200, null, ${new Date(now + 45 * DAY_MS)}),
+        ('md-site-head', ${INTERNAL_AGENT}, ${ago(2 * HOUR_MS)}, null, 'HTTP 503', 503, null, ${new Date(now + 45 * DAY_MS)}),
+        ('md-site-head', ${INTERNAL_AGENT}, ${ago(30 * 60_000)}, 140, null, 200, null, ${new Date(now + 45 * DAY_MS)}),
+        ('md-site-head', ${INTERNAL_AGENT}, ${ago(20_000)}, 115, null, 200, null, ${new Date(now + 45 * DAY_MS)})`
+
+      await writeRuntimeConfig(runtime.configPath, CONFIG)
+
+      const page = await browser.newPage({
+        viewport: { width: 1440, height: 900 },
+      })
+      const consoleErrors: string[] = []
+      const pageErrors: string[] = []
+      const actionPosts: string[] = []
+
+      page.on("console", (msg) => {
+        const text = msg.text()
+        if (
+          msg.type() === "error" ||
+          /hydrat|mismatch|did not match/i.test(text)
+        ) {
+          consoleErrors.push(`${msg.type()}: ${text}`)
+        }
+      })
+      page.on("pageerror", (err) => pageErrors.push(err.message))
+      page.on("request", (req) => {
+        if (req.method() === "POST" && req.headers()["next-action"]) {
+          actionPosts.push(req.headers()["next-action"]!)
+        }
+      })
+
+      await page.clock.install()
+
+      // 1. SSR load fires 0 client-side Server Action POSTs.
+      const res = await page.goto("/monitors/website/md-site-head", {
+        waitUntil: "networkidle",
+      })
+      expect(res?.status()).toBe(200)
+      expect(actionPosts).toHaveLength(0)
+      await expect(page.getByTestId("recent-check-row")).toHaveCount(4)
+
+      // 2. Switch range at t = 15s -> fires ONLY 1 POST (range-isolated) and
+      //    must NOT arm an out-of-phase 60s timer at t = 75s.
+      await page.clock.fastForward(15_000)
+      await page.getByTestId("range-7d").click()
+      await expect(page.getByTestId("uptime-ribbon-bucket")).toHaveCount(56)
+      await page.waitForLoadState("networkidle")
+      expect(actionPosts).toHaveLength(1)
+
+      // 3. Periodic 60s tick (t = 61s): fires exactly 3 distinct Server Actions
+      //    (getBoardSnapshot + getMonitorDetailMeta + getMonitorDetailRange),
+      //    never 5 duplicate POSTs.
+      actionPosts.length = 0
+      await sql`insert into mon_website_ping (key, agent_id, timestamp, latency, error, status_code, redirect_location, cert_expires_at)
+        values ('md-site-head', ${INTERNAL_AGENT}, ${new Date()}, 88, null, 200, null, ${new Date(now + 45 * DAY_MS)})`
+
+      await page.clock.fastForward(46_000)
+      await expect(page.getByTestId("recent-check-row")).toHaveCount(5, {
+        timeout: 15_000,
+      })
+      await page.waitForLoadState("networkidle")
+      expect(actionPosts).toHaveLength(3)
+      expect(new Set(actionPosts).size).toBe(3)
+
+      // 4. Advance past t = 75s (to t = 81s): zero out-of-phase periodic
+      //    refetches fire from the switched 7d range query or meta query.
+      await page.clock.fastForward(20_000)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      await page.waitForLoadState("networkidle")
+      expect(actionPosts).toHaveLength(3)
+
+      // 5. Tab focus (visibilitychange) refreshes once through BoardSnapshot
+      //    with zero duplicate Server Action POSTs.
+      actionPosts.length = 0
+      await sql`insert into mon_website_ping (key, agent_id, timestamp, latency, error, status_code, redirect_location, cert_expires_at)
+        values ('md-site-head', ${INTERNAL_AGENT}, ${new Date()}, 92, null, 200, null, ${new Date(now + 45 * DAY_MS)})`
+
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("visibilitychange")),
+      )
+      await expect(page.getByTestId("recent-check-row")).toHaveCount(6, {
+        timeout: 15_000,
+      })
+      await page.waitForLoadState("networkidle")
+      expect(actionPosts).toHaveLength(3)
+      expect(new Set(actionPosts).size).toBe(3)
+
+      // 6. Manual Refresh button in DetailsNavbar refreshes cleanly once
+      //    through BoardSnapshot with zero duplicate Server Action POSTs.
+      actionPosts.length = 0
+      await sql`insert into mon_website_ping (key, agent_id, timestamp, latency, error, status_code, redirect_location, cert_expires_at)
+        values ('md-site-head', ${INTERNAL_AGENT}, ${new Date()}, 96, null, 200, null, ${new Date(now + 45 * DAY_MS)})`
+
+      await page.getByRole("button", { name: "Refresh monitors" }).click()
+      await expect(page.getByTestId("recent-check-row")).toHaveCount(7, {
+        timeout: 15_000,
+      })
+      await page.waitForLoadState("networkidle")
+      expect(actionPosts).toHaveLength(3)
+      expect(new Set(actionPosts).size).toBe(3)
+
+      expect(consoleErrors).toEqual([])
+      expect(pageErrors).toEqual([])
       await page.close()
     } finally {
       await sql.end()
