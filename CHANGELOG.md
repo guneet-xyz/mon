@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.1](https://github.com/guneet-xyz/mon/compare/v0.12.0...v0.12.1) (2026-12-19)
+
+
+### Performance Improvements
+
+* **website:** bound join and sort in getGithubCommitHistory ([#116](https://github.com/guneet-xyz/mon/issues/116)) ([b7f2943](https://github.com/guneet-xyz/mon/commit/b7f294316051b641f186b92830f48e3e85df0185))
+* **website:** eliminate duplicate periodic Server Action refetches on monitor detail page ([#115](https://github.com/guneet-xyz/mon/issues/115)) ([8e1854e](https://github.com/guneet-xyz/mon/commit/8e1854e081f2748ef098c42ca27d80ad8d4ec55c))
+
 ## [0.12.0](https://github.com/guneet-xyz/mon/compare/v0.11.3...v0.12.0) (2026-12-17)
 
 
