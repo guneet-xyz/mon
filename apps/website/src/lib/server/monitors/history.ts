@@ -730,36 +730,90 @@ export type GithubCommitSummary = {
   other: number
 }
 
-// Recent commits and their latest per-check-name run counts in the selected range.
-export async function getGithubCommitHistory(
+// Builds the bounded commit-history query for a GitHub monitor.
+//
+// Scanning all mon_github_ping rows in a 30d window and joining them to
+// mon_github_check_run before LIMIT 20 creates an unbounded join and external
+// disk sort (10-20 check runs/min = 430k-860k rows/30d). Instead:
+// 1. A recursive loose index scan over github_ping_key_commit_timestamp_idx
+//    (key, commit_hash, timestamp DESC NULLS FIRST) visits 1 index entry per
+//    distinct commit (Index Only Scan) to find each commit's latest timestamp.
+// 2. recent_commits filters to the requested range and caps to `limit` commits
+//    BEFORE touching check runs.
+// 3. commit_windows bounds each selected commit to its last two distinct poll
+//    timestamps within the range (preserving partial-poll checks, matching
+//    buildLatestGithubPingAndRunsQuery) so mon_github_check_run is only joined
+//    against O(limit * check runs) rows.
+export function buildGithubCommitHistoryQuery(
   key: string,
   range: HistoryRange,
   now = new Date(),
   limit = MAX_COMMIT_HISTORY,
-): Promise<GithubCommitSummary[]> {
+) {
   const from = since(range, now)
   const maxRows = Math.max(0, Math.floor(limit))
-  const rows = await db.execute<{
-    commit_hash: string
-    latest_timestamp: Date
-    total: number
-    passed: number
-    failed: number
-    running: number
-    other: number
-  }>(sql`
-    with latest_per_check as (
-      select distinct on (p.commit_hash, r.name)
-        p.commit_hash,
+  return sql`
+    with recursive distinct_commits as (
+      (
+        select p.commit_hash, p.timestamp as latest_timestamp
+        from ${githubPings} as p
+        where p.key = ${key}
+          and p.commit_hash is not null
+        order by p.commit_hash asc, p.timestamp desc nulls first
+        limit 1
+      )
+      union all
+      select next_commit.commit_hash, next_commit.latest_timestamp
+      from distinct_commits as dc
+      cross join lateral (
+        select p.commit_hash, p.timestamp as latest_timestamp
+        from ${githubPings} as p
+        where p.key = ${key}
+          and p.commit_hash > dc.commit_hash
+        order by p.commit_hash asc, p.timestamp desc nulls first
+        limit 1
+      ) as next_commit
+    ),
+    recent_commits as (
+      select commit_hash, latest_timestamp
+      from distinct_commits
+      where latest_timestamp >= ${from}
+      order by latest_timestamp desc, commit_hash asc
+      limit ${maxRows}::int
+    ),
+    commit_windows as (
+      select
+        rc.commit_hash,
+        rc.latest_timestamp,
+        coalesce(
+          (
+            select p.timestamp
+            from ${githubPings} as p
+            where p.key = ${key}
+              and p.commit_hash = rc.commit_hash
+              and p.timestamp < rc.latest_timestamp
+              and p.timestamp >= ${from}
+            order by p.timestamp desc nulls first
+            limit 1
+          ),
+          rc.latest_timestamp
+        ) as min_timestamp
+      from recent_commits as rc
+    ),
+    latest_per_check as (
+      select distinct on (cw.commit_hash, r.name)
+        cw.commit_hash,
         p.timestamp as ts,
         r.status,
         r.conclusion
-      from ${githubPings} as p
+      from commit_windows as cw
+      inner join ${githubPings} as p
+        on p.key = ${key}
+        and p.commit_hash = cw.commit_hash
+        and p.timestamp >= cw.min_timestamp
+        and p.timestamp <= cw.latest_timestamp
       inner join ${githubCheckRun} as r on r.id = p.check_run_id
-      where p.key = ${key}
-        and p.timestamp >= ${from}
-        and p.commit_hash is not null
-      order by p.commit_hash, r.name, p.timestamp desc, r.id desc
+      order by cw.commit_hash, r.name, p.timestamp desc, r.id desc
     )
     select
       commit_hash,
@@ -778,8 +832,27 @@ export async function getGithubCommitHistory(
       )::int as other
     from latest_per_check
     group by commit_hash
-    order by latest_timestamp desc
-    limit ${maxRows}::int`)
+    order by latest_timestamp desc, commit_hash asc`
+}
+
+// Recent commits and their latest per-check-name run counts in the selected range.
+export async function getGithubCommitHistory(
+  key: string,
+  range: HistoryRange,
+  now = new Date(),
+  limit = MAX_COMMIT_HISTORY,
+): Promise<GithubCommitSummary[]> {
+  const maxRows = Math.max(0, Math.floor(limit))
+  if (maxRows === 0) return []
+  const rows = await db.execute<{
+    commit_hash: string
+    latest_timestamp: Date
+    total: number
+    passed: number
+    failed: number
+    running: number
+    other: number
+  }>(buildGithubCommitHistoryQuery(key, range, now, maxRows))
 
   return rows.map((row) => ({
     commitHash: row.commit_hash,
