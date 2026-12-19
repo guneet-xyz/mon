@@ -1,6 +1,6 @@
 "use client"
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import {
   ArrowLeft,
   CheckCircle2,
@@ -40,6 +40,10 @@ import {
   useCurrentBoardSnapshot,
   useMonitorTileInfo,
 } from "@/lib/client/hooks/board-snapshot"
+import {
+  monitorDetailMetaQueryOptions,
+  monitorDetailRangeQueryOptions,
+} from "@/lib/client/monitor-detail-queries"
 import { monitorDetailHref } from "@/lib/client/monitor-link"
 import { monitorState } from "@/lib/client/monitor-state"
 import { uptimeStats } from "@/lib/client/monitor-summary"
@@ -148,13 +152,11 @@ function isEditableElement(target: EventTarget | null): boolean {
 function MonitorDetailContent({
   type,
   dbKey,
-  initialSnapshotGeneratedAt,
   initialMeta,
   initialRangeData,
 }: {
   type: MonitorTile["type"]
   dbKey: string
-  initialSnapshotGeneratedAt: string
   initialMeta: MonitorOverviewMeta
   initialRangeData: MonitorRangeData
 }) {
@@ -163,7 +165,7 @@ function MonitorDetailContent({
   const { data: info } = useMonitorTileInfo(type, dbKey)
   const [range, setRange] = useState<HistoryRange>(initialRangeData.range)
   const [initialDataUpdatedAt] = useState(() => Date.now())
-  const lastSnapshotAt = useRef(initialSnapshotGeneratedAt)
+  const lastSnapshotAt = useRef(snapshot.generatedAt)
 
   const hydrated = useSyncExternalStore(
     emptySubscribe,
@@ -198,14 +200,15 @@ function MonitorDetailContent({
   // Range-independent metadata (24h/7d/30d uptime, firstCheck, recent checks).
   // Never re-queried when switching range; only refreshed when BoardSnapshot
   // itself refreshes.
-  const { data: meta, refetch: refetchMeta } = useQuery({
-    queryKey: ["monitor-detail-meta", type, dbKey],
-    queryFn: async () => await getMonitorDetailMeta(type, dbKey),
-    initialData: initialMeta,
-    initialDataUpdatedAt,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  })
+  const { data: meta, refetch: refetchMeta } = useQuery(
+    monitorDetailMetaQueryOptions({
+      type,
+      dbKey,
+      initialMeta,
+      initialDataUpdatedAt,
+      queryFn: () => getMonitorDetailMeta(type, dbKey),
+    }),
+  )
 
   // Range-isolated query: switching 24h / 7d / 30d NEVER re-queries uptime or
   // firstCheck.
@@ -213,17 +216,16 @@ function MonitorDetailContent({
     data: rangeData,
     isFetching: isFetchingRange,
     refetch: refetchRange,
-  } = useQuery({
-    queryKey: ["monitor-detail-range", type, dbKey, range],
-    queryFn: async () => await getMonitorDetailRange(type, dbKey, range),
-    initialData:
-      range === initialRangeData.range ? initialRangeData : undefined,
-    initialDataUpdatedAt:
-      range === initialRangeData.range ? initialDataUpdatedAt : undefined,
-    placeholderData: keepPreviousData,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-  })
+  } = useQuery(
+    monitorDetailRangeQueryOptions({
+      type,
+      dbKey,
+      range,
+      initialRangeData,
+      initialDataUpdatedAt,
+      queryFn: () => getMonitorDetailRange(type, dbKey, range),
+    }),
+  )
 
   useEffect(() => {
     if (snapshot.generatedAt === lastSnapshotAt.current) return
@@ -745,9 +747,9 @@ export function MonitorDetail({
   return (
     <BoardSnapshotProvider initialSnapshot={initialSnapshot}>
       <MonitorDetailContent
+        key={`${type}:${dbKey}`}
         type={type}
         dbKey={dbKey}
-        initialSnapshotGeneratedAt={initialSnapshot.generatedAt}
         initialMeta={initialMeta}
         initialRangeData={initialRangeData}
       />
