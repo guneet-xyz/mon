@@ -209,6 +209,32 @@ export const githubPings = createTable(
 export type DbInsertGithubPing = typeof githubPings.$inferInsert
 export type DbSelectGithubPing = typeof githubPings.$inferSelect
 
+// Per-commit latest timestamp summary maintained atomically during GitHub ping
+// ingest so commit-history queries do an O(limit) index scan instead of walking
+// every historical commit ever recorded for a monitor key.
+export const githubCommits = createTable(
+  "github_commit",
+  {
+    key: text("key").notNull(),
+    commitHash: text("commit_hash").notNull(),
+    latestTimestamp: timestamp("latest_timestamp", {
+      mode: "date",
+      withTimezone: true,
+    }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.key, t.commitHash] }),
+    index("github_commit_key_latest_timestamp_idx").on(
+      t.key,
+      t.latestTimestamp.desc().nullsFirst(),
+      t.commitHash.asc(),
+    ),
+  ],
+)
+
+export type DbInsertGithubCommit = typeof githubCommits.$inferInsert
+export type DbSelectGithubCommit = typeof githubCommits.$inferSelect
+
 // What the website last told people about each monitor, so a restart (or a
 // second website instance) doesn't alert again. `revision` is bumped on
 // every write; writers only update the revision they read.

@@ -1,7 +1,7 @@
 import type { GithubCheckRunDTO, GithubPingDTO } from "@mon/contracts"
 import type { Db } from "@mon/db"
-import { eq } from "@mon/db/drizzle"
-import { githubCheckRun, githubPings } from "@mon/db/schema"
+import { eq, sql } from "@mon/db/drizzle"
+import { githubCheckRun, githubCommits, githubPings } from "@mon/db/schema"
 
 import { db as defaultDb } from "@/lib/server/db"
 
@@ -48,18 +48,54 @@ export async function insertGithubPing(
   deps: { db?: Db } = {},
 ): Promise<{ ok: true; deduplicated: boolean }> {
   const db = deps.db ?? defaultDb
-  const rows = await db
-    .insert(githubPings)
-    .values({
-      pingId: dto.ping_id,
-      agentId: dto.agent_id,
-      key: dto.key,
-      timestamp: new Date(dto.recorded_at),
-      commitHash: dto.commit_hash ?? null,
-      checkRunId: dto.check_run_id ?? null,
-      error: dto.error ?? null,
-    })
-    .onConflictDoNothing({ target: githubPings.pingId })
-    .returning({ pingId: githubPings.pingId })
-  return { ok: true, deduplicated: rows.length === 0 }
+  const timestamp = new Date(dto.recorded_at)
+  const commitHash = dto.commit_hash ?? null
+  const pingValues = {
+    pingId: dto.ping_id,
+    agentId: dto.agent_id,
+    key: dto.key,
+    timestamp,
+    commitHash,
+    checkRunId: dto.check_run_id ?? null,
+    error: dto.error ?? null,
+  }
+
+  // Error pings carry no commit_hash and never touch mon_github_commit.
+  if (commitHash === null) {
+    const rows = await db
+      .insert(githubPings)
+      .values(pingValues)
+      .onConflictDoNothing({ target: githubPings.pingId })
+      .returning({ pingId: githubPings.pingId })
+    return { ok: true, deduplicated: rows.length === 0 }
+  }
+
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .insert(githubPings)
+      .values(pingValues)
+      .onConflictDoNothing({ target: githubPings.pingId })
+      .returning({ pingId: githubPings.pingId })
+
+    if (rows.length === 0) {
+      return { ok: true, deduplicated: true }
+    }
+
+    await tx
+      .insert(githubCommits)
+      .values({
+        key: dto.key,
+        commitHash,
+        latestTimestamp: timestamp,
+      })
+      .onConflictDoUpdate({
+        target: [githubCommits.key, githubCommits.commitHash],
+        set: {
+          latestTimestamp: sql`greatest(${githubCommits.latestTimestamp}, excluded.latest_timestamp)`,
+        },
+        setWhere: sql`${githubCommits.latestTimestamp} < excluded.latest_timestamp`,
+      })
+
+    return { ok: true, deduplicated: false }
+  })
 }

@@ -110,6 +110,7 @@ test.describe("Details mode: details chrome tile, DetailsNavbar, and /details ov
       await sql`delete from mon_container_ping where key = 'det-ctr-warn'`
       await sql`delete from mon_system_ping where key = 'det-agent-ok'`
       await sql`delete from mon_github_ping where key = 'det-gh-ok'`
+      await sql`delete from mon_github_commit where key = 'det-gh-ok'`
 
       await sql`insert into mon_host_ping (key, agent_id, timestamp, latency, error)
         values ('det-host-ok', 'default', ${recent}, 11.6, null)`
@@ -138,6 +139,8 @@ test.describe("Details mode: details chrome tile, DetailsNavbar, and /details ov
       await sql`insert into mon_github_ping (key, agent_id, timestamp, commit_hash, check_run_id, error)
         values ('det-gh-ok', 'default', ${recent}, ${"d".repeat(40)}, 88001, null),
                ('det-gh-ok', 'default', ${recent}, ${"d".repeat(40)}, 88002, null)`
+      await sql`insert into mon_github_commit (key, commit_hash, latest_timestamp)
+        values ('det-gh-ok', ${"d".repeat(40)}, ${recent})`
 
       await writeRuntimeConfig(runtime.configPath, CONFIG)
 

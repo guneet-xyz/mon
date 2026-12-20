@@ -221,6 +221,9 @@ async function seed(sql: postgres.Sql) {
       }
     }
   }
+  await sql`insert into mon_github_commit (key, commit_hash, latest_timestamp)
+    values ('gh-mon', ${"a".repeat(40)}, ${times[0]!})
+    on conflict (key, commit_hash) do update set latest_timestamp = greatest(mon_github_commit.latest_timestamp, excluded.latest_timestamp)`
 }
 
 const VIEWPORTS = {

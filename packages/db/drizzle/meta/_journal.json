@@ -43,6 +43,13 @@
       "when": 1797406090795,
       "tag": "0005_github_ping_key_commit_timestamp_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797754735893,
+      "tag": "0006_github_commit_summary",
+      "breakpoints": true
     }
   ]
 }

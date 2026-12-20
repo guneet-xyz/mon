@@ -4,8 +4,8 @@ import { join } from "path"
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test"
 
 import type { GithubCheckRunDTO, GithubPingDTO } from "@mon/contracts"
-import { eq } from "@mon/db/drizzle"
-import { githubCheckRun } from "@mon/db/schema"
+import { and, eq } from "@mon/db/drizzle"
+import { githubCheckRun, githubCommits } from "@mon/db/schema"
 import { createTestDb, type TestDb } from "@mon/test-utils"
 
 import { env } from "@/env"
@@ -222,5 +222,139 @@ describe("github ingest against Postgres", () => {
     expect(afterOwnerUpdate?.name).toBe("build")
     expect(afterOwnerUpdate?.status).toBe("completed")
     expect(afterOwnerUpdate?.conclusion).toBe("success")
+  })
+
+  it("maintains mon_github_commit latest_timestamp on ingest with GREATEST, dedup, and error-ping isolation", async () => {
+    const commitKey = "repo-commit-summary"
+    const commitHash = "deadbeef1234567890abcdef1234567890abcdef"
+    const checkRunId = 9401
+    await insertGithubCheckRun(
+      {
+        kind: "github_check_run",
+        ping_id: crypto.randomUUID(),
+        agent_id: "agent-1",
+        recorded_at: "2026-11-10T13:00:00.000Z",
+        key: commitKey,
+        id: checkRunId,
+        name: "build",
+        status: "completed",
+        conclusion: "success",
+        details_url: "https://github.com/owner/repo/runs/9401",
+        started_at: "2026-11-10T12:59:00.000Z",
+        completed_at: "2026-11-10T13:00:00.000Z",
+      },
+      { db: testDb.db },
+    )
+
+    // 1. Initial ping populates mon_github_commit.
+    const firstPingId = crypto.randomUUID()
+    const t1 = "2026-11-10T13:00:00.000Z"
+    expect(
+      await insertGithubPing(
+        {
+          kind: "github_ping",
+          ping_id: firstPingId,
+          agent_id: "agent-1",
+          recorded_at: t1,
+          key: commitKey,
+          commit_hash: commitHash,
+          check_run_id: checkRunId,
+          error: null,
+        },
+        { db: testDb.db },
+      ),
+    ).toEqual({ ok: true, deduplicated: false })
+
+    const readSummary = () =>
+      testDb.db
+        .select()
+        .from(githubCommits)
+        .where(
+          and(
+            eq(githubCommits.key, commitKey),
+            eq(githubCommits.commitHash, commitHash),
+          ),
+        )
+
+    expect((await readSummary())[0]?.latestTimestamp).toEqual(new Date(t1))
+
+    // 2. Newer ping advances latest_timestamp.
+    const t2 = "2026-11-10T13:05:00.000Z"
+    expect(
+      await insertGithubPing(
+        {
+          kind: "github_ping",
+          ping_id: crypto.randomUUID(),
+          agent_id: "agent-1",
+          recorded_at: t2,
+          key: commitKey,
+          commit_hash: commitHash,
+          check_run_id: checkRunId,
+          error: null,
+        },
+        { db: testDb.db },
+      ),
+    ).toEqual({ ok: true, deduplicated: false })
+    expect((await readSummary())[0]?.latestTimestamp).toEqual(new Date(t2))
+
+    // 3. Out-of-order older ping does NOT regress latest_timestamp (GREATEST).
+    const tOlder = "2026-11-10T12:55:00.000Z"
+    expect(
+      await insertGithubPing(
+        {
+          kind: "github_ping",
+          ping_id: crypto.randomUUID(),
+          agent_id: "agent-1",
+          recorded_at: tOlder,
+          key: commitKey,
+          commit_hash: commitHash,
+          check_run_id: checkRunId,
+          error: null,
+        },
+        { db: testDb.db },
+      ),
+    ).toEqual({ ok: true, deduplicated: false })
+    expect((await readSummary())[0]?.latestTimestamp).toEqual(new Date(t2))
+
+    // 4. Duplicate ping_id stays idempotent and returns deduplicated: true.
+    expect(
+      await insertGithubPing(
+        {
+          kind: "github_ping",
+          ping_id: firstPingId,
+          agent_id: "agent-1",
+          recorded_at: "2026-11-10T14:00:00.000Z",
+          key: commitKey,
+          commit_hash: commitHash,
+          check_run_id: checkRunId,
+          error: null,
+        },
+        { db: testDb.db },
+      ),
+    ).toEqual({ ok: true, deduplicated: true })
+    expect((await readSummary())[0]?.latestTimestamp).toEqual(new Date(t2))
+
+    // 5. Error ping (commit_hash: null) does NOT insert into mon_github_commit.
+    const errorKey = "repo-error-only"
+    expect(
+      await insertGithubPing(
+        {
+          kind: "github_ping",
+          ping_id: crypto.randomUUID(),
+          agent_id: "agent-1",
+          recorded_at: "2026-11-10T13:10:00.000Z",
+          key: errorKey,
+          commit_hash: null,
+          check_run_id: null,
+          error: "GitHub API 503",
+        },
+        { db: testDb.db },
+      ),
+    ).toEqual({ ok: true, deduplicated: false })
+    const errorKeyRows = await testDb.db
+      .select()
+      .from(githubCommits)
+      .where(eq(githubCommits.key, errorKey))
+    expect(errorKeyRows).toEqual([])
   })
 })

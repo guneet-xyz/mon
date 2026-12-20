@@ -3,20 +3,36 @@ import { describe, expect, it, mock } from "bun:test"
 import type { GithubCheckRunDTO, GithubPingDTO } from "@mon/contracts"
 import type { Db } from "@mon/db"
 import { eq } from "@mon/db/drizzle"
-import { githubCheckRun } from "@mon/db/schema"
+import { githubCheckRun, githubCommits, githubPings } from "@mon/db/schema"
 
 import { insertGithubCheckRun, insertGithubPing } from "./github"
 
-function makeMockDb(returning: () => Promise<{ pingId: string }[]>): Db {
-  return {
-    insert: mock(() => ({
+function makePingMockDb(returning: () => Promise<{ pingId: string }[]>) {
+  const commitOnConflictDoUpdate = mock(async (_config: unknown) => undefined)
+  const insertedTables: unknown[] = []
+  const insert = mock((table: unknown) => {
+    insertedTables.push(table)
+    if (table === githubCommits) {
+      return {
+        values: mock(() => ({
+          onConflictDoUpdate: commitOnConflictDoUpdate,
+        })),
+      }
+    }
+    return {
       values: mock(() => ({
         onConflictDoNothing: mock(() => ({
           returning: mock(returning),
         })),
       })),
-    })),
-  } as unknown as Db
+    }
+  })
+  const transaction = mock(
+    async <T>(fn: (tx: { insert: typeof insert }) => Promise<T>) =>
+      fn({ insert }),
+  )
+  const db = { insert, transaction } as unknown as Db
+  return { db, insert, transaction, insertedTables, commitOnConflictDoUpdate }
 }
 
 const checkRunDto: GithubCheckRunDTO = {
@@ -98,15 +114,43 @@ describe("insertGithubCheckRun", () => {
 })
 
 describe("insertGithubPing", () => {
-  it("returns deduplicated: false on first insert", async () => {
-    const db = makeMockDb(async () => [{ pingId: "test-id" }])
+  it("inserts the ping and upserts mon_github_commit in a transaction on first insert", async () => {
+    const { db, transaction, insertedTables, commitOnConflictDoUpdate } =
+      makePingMockDb(async () => [{ pingId: "test-id" }])
     const result = await insertGithubPing(pingDto, { db })
     expect(result).toEqual({ ok: true, deduplicated: false })
+    expect(transaction).toHaveBeenCalledTimes(1)
+    expect(insertedTables).toEqual([githubPings, githubCommits])
+    expect(commitOnConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: [githubCommits.key, githubCommits.commitHash],
+      }),
+    )
   })
 
-  it("returns deduplicated: true on duplicate insert", async () => {
-    const db = makeMockDb(async () => [])
+  it("returns deduplicated: true and skips mon_github_commit on duplicate ping_id", async () => {
+    const { db, transaction, insertedTables, commitOnConflictDoUpdate } =
+      makePingMockDb(async () => [])
     const result = await insertGithubPing(pingDto, { db })
     expect(result).toEqual({ ok: true, deduplicated: true })
+    expect(transaction).toHaveBeenCalledTimes(1)
+    expect(insertedTables).toEqual([githubPings])
+    expect(commitOnConflictDoUpdate).not.toHaveBeenCalled()
+  })
+
+  it("skips transaction and mon_github_commit for error pings without commit_hash", async () => {
+    const errorPingDto: GithubPingDTO = {
+      ...pingDto,
+      commit_hash: null,
+      check_run_id: null,
+      error: "GitHub API 503",
+    }
+    const { db, transaction, insertedTables, commitOnConflictDoUpdate } =
+      makePingMockDb(async () => [{ pingId: "test-id" }])
+    const result = await insertGithubPing(errorPingDto, { db })
+    expect(result).toEqual({ ok: true, deduplicated: false })
+    expect(transaction).not.toHaveBeenCalled()
+    expect(insertedTables).toEqual([githubPings])
+    expect(commitOnConflictDoUpdate).not.toHaveBeenCalled()
   })
 })

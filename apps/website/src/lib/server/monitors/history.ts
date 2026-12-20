@@ -3,6 +3,7 @@ import { sql } from "@mon/db/drizzle"
 import {
   containerPings,
   githubCheckRun,
+  githubCommits,
   githubPings,
   hostPings,
   systemPings,
@@ -734,13 +735,14 @@ export type GithubCommitSummary = {
 //
 // Scanning all mon_github_ping rows in a 30d window and joining them to
 // mon_github_check_run before LIMIT 20 creates an unbounded join and external
-// disk sort (10-20 check runs/min = 430k-860k rows/30d). Instead:
-// 1. A recursive loose index scan over github_ping_key_commit_timestamp_idx
-//    (key, commit_hash, timestamp DESC NULLS FIRST) visits 1 index entry per
-//    distinct commit (Index Only Scan) to find each commit's latest timestamp.
-// 2. recent_commits filters to the requested range and caps to `limit` commits
-//    BEFORE touching check runs.
-// 3. commit_windows bounds each selected commit to its last two distinct poll
+// disk sort (10-20 check runs/min = 430k-860k rows/30d), and walking every
+// distinct commit across all time scales with total lifetime commit count.
+// Instead:
+// 1. recent_commits reads at most `limit` rows via a direct bounded index scan
+//    on mon_github_commit (github_commit_key_latest_timestamp_idx:
+//    key, latest_timestamp DESC NULLS FIRST, commit_hash ASC), staying O(limit)
+//    regardless of total lifetime commits or 30d ping volume.
+// 2. commit_windows bounds each selected commit to its last two distinct poll
 //    timestamps within the range (preserving partial-poll checks, matching
 //    buildLatestGithubPingAndRunsQuery) so mon_github_check_run is only joined
 //    against O(limit * check runs) rows.
@@ -753,32 +755,12 @@ export function buildGithubCommitHistoryQuery(
   const from = since(range, now)
   const maxRows = Math.max(0, Math.floor(limit))
   return sql`
-    with recursive distinct_commits as (
-      (
-        select p.commit_hash, p.timestamp as latest_timestamp
-        from ${githubPings} as p
-        where p.key = ${key}
-          and p.commit_hash is not null
-        order by p.commit_hash asc, p.timestamp desc nulls first
-        limit 1
-      )
-      union all
-      select next_commit.commit_hash, next_commit.latest_timestamp
-      from distinct_commits as dc
-      cross join lateral (
-        select p.commit_hash, p.timestamp as latest_timestamp
-        from ${githubPings} as p
-        where p.key = ${key}
-          and p.commit_hash > dc.commit_hash
-        order by p.commit_hash asc, p.timestamp desc nulls first
-        limit 1
-      ) as next_commit
-    ),
-    recent_commits as (
-      select commit_hash, latest_timestamp
-      from distinct_commits
-      where latest_timestamp >= ${from}
-      order by latest_timestamp desc, commit_hash asc
+    with recent_commits as (
+      select c.commit_hash, c.latest_timestamp
+      from ${githubCommits} as c
+      where c.key = ${key}
+        and c.latest_timestamp >= ${from}
+      order by c.latest_timestamp desc, c.commit_hash asc
       limit ${maxRows}::int
     ),
     commit_windows as (
