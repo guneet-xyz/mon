@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/guneet-xyz/mon/compare/v0.12.1...v0.12.2) (2026-12-20)
+
+
+### Performance Improvements
+
+* **website:** index per-commit latest timestamps for O(limit) GitHub commit history ([#119](https://github.com/guneet-xyz/mon/issues/119)) ([d761fba](https://github.com/guneet-xyz/mon/commit/d761fba74557ba0965b63f86f7279a4daf664856))
+
 ## [0.12.1](https://github.com/guneet-xyz/mon/compare/v0.12.0...v0.12.1) (2026-12-19)
 
 
