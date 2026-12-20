@@ -98,6 +98,7 @@ test.describe("Full monitor detail page (/monitors/[type]/[key])", () => {
       await sql`delete from mon_container_ping where key = 'md-ctr-oom'`
       await sql`delete from mon_system_ping where key = 'md-agent-box'`
       await sql`delete from mon_github_ping where key = 'md-gh-mon'`
+      await sql`delete from mon_github_commit where key = 'md-gh-mon'`
       await sql`delete from mon_github_check_run where id in (95001, 95002, 95003, 95004)`
 
       // Host pings: multiple latencies + 1 failure for incidents & latency stats.
@@ -155,6 +156,10 @@ test.describe("Full monitor detail page (/monitors/[type]/[key])", () => {
         ('md-gh-mon', ${INTERNAL_AGENT}, ${ago(20_000)}, ${commitNew}, 95001, null),
         ('md-gh-mon', ${INTERNAL_AGENT}, ${ago(20_000)}, ${commitNew}, 95002, null),
         ('md-gh-mon', ${INTERNAL_AGENT}, ${ago(20_000)}, ${commitNew}, 95003, null)`
+
+      await sql`insert into mon_github_commit (key, commit_hash, latest_timestamp) values
+        ('md-gh-mon', ${commitOld}, ${ago(2 * HOUR_MS)}),
+        ('md-gh-mon', ${commitNew}, ${ago(20_000)})`
 
       await writeRuntimeConfig(runtime.configPath, CONFIG)
 

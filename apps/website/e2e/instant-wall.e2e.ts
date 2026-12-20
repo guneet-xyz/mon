@@ -75,6 +75,7 @@ test.describe("instant wall SSR preload and atomic refresh", () => {
       await sql`delete from mon_container_ping where key = 'wall-ctr'`
       await sql`delete from mon_system_ping where key = 'wall-agent'`
       await sql`delete from mon_github_ping where key = 'wall-gh'`
+      await sql`delete from mon_github_commit where key = 'wall-gh'`
 
       await sql`insert into mon_host_ping (key, agent_id, timestamp, latency, error)
         values ('wall-host', 'default', ${recent}, 4.2, null)`
@@ -89,6 +90,8 @@ test.describe("instant wall SSR preload and atomic refresh", () => {
         on conflict (id) do nothing`
       await sql`insert into mon_github_ping (key, agent_id, timestamp, commit_hash, check_run_id, error)
         values ('wall-gh', 'default', ${recent}, ${"c".repeat(40)}, 77001, null)`
+      await sql`insert into mon_github_commit (key, commit_hash, latest_timestamp)
+        values ('wall-gh', ${"c".repeat(40)}, ${recent})`
 
       await writeRuntimeConfig(runtime.configPath, CONFIG)
 

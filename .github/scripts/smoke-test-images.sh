@@ -107,7 +107,7 @@ for run in 1 2; do
   docker run --rm --network host --env DATABASE_URL="$DATABASE_URL" "$MIGRATOR_IMAGE" ||
     fail "migrator run $run failed"
 done
-for table in mon_host_ping mon_website_ping mon_container_ping mon_github_ping mon_github_check_run; do
+for table in mon_host_ping mon_website_ping mon_container_ping mon_github_ping mon_github_commit mon_github_check_run; do
   [ "$(sql "SELECT to_regclass('public.$table') IS NOT NULL")" = t ] || fail "migrator did not create $table"
 done
 echo "ok: migrator applied the schema"

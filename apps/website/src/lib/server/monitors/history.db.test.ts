@@ -1,3 +1,6 @@
+import { readFileSync } from "fs"
+import { dirname, resolve } from "path"
+import { fileURLToPath } from "url"
 import {
   afterAll,
   beforeAll,
@@ -9,9 +12,11 @@ import {
 } from "bun:test"
 
 import { ConfigSchema } from "@mon/config/schema"
+import { asc, eq } from "@mon/db/drizzle"
 import {
   containerPings,
   githubCheckRun,
+  githubCommits,
   githubPings,
   hostPings,
   systemPings,
@@ -198,6 +203,10 @@ beforeAll(async () => {
       timestamp: at(1),
       error: "GitHub API 503",
     },
+  ])
+  await testDb.db.insert(githubCommits).values([
+    { key: "gh-ok", commitHash: "abc123", latestTimestamp: at(1) },
+    { key: "gh-err", commitHash: "old123", latestTimestamp: at(10) },
   ])
 }, 120_000)
 
@@ -928,6 +937,10 @@ describe("monitor detail page SQL queries (unlocked telemetry, ribbon, recent ch
         checkRunId: 8902,
       },
     ])
+    await testDb.db.insert(githubCommits).values([
+      { key: "gh-hist", commitHash: "1111111aaa", latestTimestamp: at(25) },
+      { key: "gh-hist", commitHash: "2222222bbb", latestTimestamp: at(2) },
+    ])
 
     const commits = await history.getGithubCommitHistory("gh-hist", "24h", now)
     expect(commits).toEqual([
@@ -1224,9 +1237,44 @@ describe("getGithubCommitHistory bounded query semantics and plans", () => {
       FROM generate_series(1, 1000) AS g
     `)
 
-    await testDb.db.$client.unsafe(
-      "ANALYZE mon_github_ping; ANALYZE mon_github_check_run;",
-    )
+    // 4. 5,000 lifetime commits (4,980 older than 30d + 20 within 24h) x 2 checks = 10,000 rows.
+    // Proves recent_commits is O(limit) rather than O(C_all_time).
+    await testDb.db.$client.unsafe(`
+      INSERT INTO mon_github_ping (key, timestamp, commit_hash, check_run_id)
+      SELECT
+        'gh-ch-perf-5k',
+        CASE
+          WHEN cm <= 4980 THEN timestamptz '2025-01-01T00:00:00Z' + (cm * interval '1 hour')
+          ELSE timestamptz '2026-11-13T00:00:00Z' + ((cm - 4980) * interval '30 minutes')
+        END,
+        md5(cm::text) || lpad(cm::text, 8, '0'),
+        c.id
+      FROM generate_series(1, 5000) AS cm
+      CROSS JOIN (VALUES (9101), (9102)) AS c(id)
+    `)
+
+    // Populate mon_github_commit summary table for all seeded commit-history keys.
+    await testDb.db.$client.unsafe(`
+      INSERT INTO mon_github_commit (key, commit_hash, latest_timestamp)
+      SELECT key, commit_hash, MAX(timestamp)
+      FROM mon_github_ping
+      WHERE key IN (
+        'gh-ch-sem',
+        'gh-ch-boundary',
+        'gh-ch-perf-single',
+        'gh-ch-perf-multi',
+        'gh-ch-perf-err',
+        'gh-ch-perf-5k'
+      )
+        AND commit_hash IS NOT NULL
+      GROUP BY key, commit_hash
+      ON CONFLICT (key, commit_hash)
+      DO UPDATE SET latest_timestamp = GREATEST(mon_github_commit.latest_timestamp, EXCLUDED.latest_timestamp)
+    `)
+
+    await testDb.db.$client.unsafe("VACUUM ANALYZE mon_github_ping")
+    await testDb.db.$client.unsafe("VACUUM ANALYZE mon_github_commit")
+    await testDb.db.$client.unsafe("VACUUM ANALYZE mon_github_check_run")
   })
 
   it("handles ordering, limits, re-runs, partial polls, error pings, range boundaries, and 0 rows", async () => {
@@ -1342,10 +1390,36 @@ describe("getGithubCommitHistory bounded query semantics and plans", () => {
       (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
       0,
     )
-    // 1 commit seek + 1 prev-poll seek + 12 rows (2 polls x 6 checks) = 14 rows out of 15,000.
+    // 1 prev-poll seek + 12 rows (2 polls x 6 checks) = 13 rows out of 15,000.
     expect(totalPingRows).toBeLessThanOrEqual(40)
     // Join to mon_github_check_run processes only the 2-poll window (12 rows), never 15,000.
     expect(checkRunJoinRows(nodes)).toBeLessThanOrEqual(24)
+
+    const commitScans = nodes.filter(
+      (n) => n["Relation Name"] === "mon_github_commit",
+    )
+    expect(commitScans.length).toBeGreaterThan(0)
+    expect(
+      commitScans.every(
+        (n) =>
+          (n["Node Type"] === "Index Scan" ||
+            n["Node Type"] === "Index Only Scan") &&
+          n["Index Name"] === "github_commit_key_latest_timestamp_idx",
+      ),
+    ).toBe(true)
+    expect(
+      commitScans.reduce(
+        (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+        0,
+      ),
+    ).toBeLessThanOrEqual(1)
+    expect(
+      nodes.some(
+        (n) =>
+          n["Node Type"] === "Recursive Union" ||
+          n["Node Type"] === "WorkTable Scan",
+      ),
+    ).toBe(false)
 
     const sortNodes = nodes.filter((n) => n["Node Type"] === "Sort")
     expect(
@@ -1398,12 +1472,38 @@ describe("getGithubCommitHistory bounded query semantics and plans", () => {
       ),
     ).toBe(true)
 
+    const commitScans = nodes.filter(
+      (n) => n["Relation Name"] === "mon_github_commit",
+    )
+    expect(commitScans.length).toBeGreaterThan(0)
+    expect(
+      commitScans.every(
+        (n) =>
+          (n["Node Type"] === "Index Scan" ||
+            n["Node Type"] === "Index Only Scan") &&
+          n["Index Name"] === "github_commit_key_latest_timestamp_idx",
+      ),
+    ).toBe(true)
+    expect(
+      commitScans.reduce(
+        (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+        0,
+      ),
+    ).toBeLessThanOrEqual(20)
+    expect(
+      nodes.some(
+        (n) =>
+          n["Node Type"] === "Recursive Union" ||
+          n["Node Type"] === "WorkTable Scan",
+      ),
+    ).toBe(false)
+
     const totalPingRows = pingScans.reduce(
       (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
       0,
     )
-    // 30 distinct commit seeks + 20 prev-poll seeks + 240 rows (20 commits x 2 polls x 6 checks) = 290 rows out of 18,000.
-    expect(totalPingRows).toBeLessThanOrEqual(400)
+    // 20 prev-poll seeks + 240 rows (20 commits x 2 polls x 6 checks) = 260 rows out of 18,000.
+    expect(totalPingRows).toBeLessThanOrEqual(300)
     // Join to mon_github_check_run processes at most limit * 2 * checks (240 rows), never 18,000.
     expect(checkRunJoinRows(nodes)).toBeLessThanOrEqual(300)
 
@@ -1422,8 +1522,134 @@ describe("getGithubCommitHistory bounded query semantics and plans", () => {
     expect(maxSortRows).toBeLessThanOrEqual(300)
   })
 
+  it("stays O(limit) over 5,000 lifetime commits with Index Only Scan, 0 recursive CTE, and 0 commit-selection sort", async () => {
+    const commits20 = await history.getGithubCommitHistory(
+      "gh-ch-perf-5k",
+      "24h",
+      now,
+      20,
+    )
+    expect(commits20).toHaveLength(20)
+    expect(commits20[0]).toMatchObject({
+      latestTimestamp: new Date("2026-11-13T10:00:00.000Z"),
+      total: 2,
+      passed: 1,
+      failed: 1,
+      running: 0,
+      other: 0,
+    })
+    expect(commits20[19]).toMatchObject({
+      latestTimestamp: new Date("2026-11-13T00:30:00.000Z"),
+      total: 2,
+      passed: 1,
+      failed: 1,
+      running: 0,
+      other: 0,
+    })
+
+    for (const limit of [20, 5]) {
+      const nodes = await explainCommitHistory("gh-ch-perf-5k", "24h", limit)
+
+      // Zero recursive CTE or worktable scans over lifetime commits.
+      expect(
+        nodes.some(
+          (n) =>
+            n["Node Type"] === "Recursive Union" ||
+            n["Node Type"] === "WorkTable Scan",
+        ),
+      ).toBe(false)
+
+      // Zero sequential scans on mon_github_commit or mon_github_ping.
+      expect(
+        nodes.some(
+          (n) =>
+            n["Node Type"] === "Seq Scan" &&
+            (n["Relation Name"] === "mon_github_commit" ||
+              n["Relation Name"] === "mon_github_ping"),
+        ),
+      ).toBe(false)
+
+      // mon_github_commit uses the composite index directly and reads at most `limit` rows (NOT 5,000!).
+      const commitScans = nodes.filter(
+        (n) => n["Relation Name"] === "mon_github_commit",
+      )
+      expect(commitScans.length).toBeGreaterThan(0)
+      expect(
+        commitScans.every(
+          (n) =>
+            (n["Node Type"] === "Index Scan" ||
+              n["Node Type"] === "Index Only Scan") &&
+            n["Index Name"] === "github_commit_key_latest_timestamp_idx",
+        ),
+      ).toBe(true)
+      const totalCommitRows = commitScans.reduce(
+        (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+        0,
+      )
+      expect(totalCommitRows).toBeLessThanOrEqual(limit)
+
+      // The Limit node over mon_github_commit must NOT wrap a Sort / Incremental Sort.
+      const commitLimits = nodes.filter(
+        (n) =>
+          n["Node Type"] === "Limit" && hasRelation(n, "mon_github_commit"),
+      )
+      expect(commitLimits.length).toBeGreaterThan(0)
+      expect(
+        commitLimits.some((limitNode) =>
+          collectPlanNodes(limitNode).some(
+            (child) =>
+              child["Node Type"] === "Sort" ||
+              child["Node Type"] === "Incremental Sort",
+          ),
+        ),
+      ).toBe(false)
+
+      // Downstream ping scan and check-run join stay strictly O(limit).
+      const pingScans = nodes.filter(
+        (n) => n["Relation Name"] === "mon_github_ping",
+      )
+      const totalPingRows = pingScans.reduce(
+        (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+        0,
+      )
+      expect(totalPingRows).toBeLessThanOrEqual(limit * 4)
+      expect(checkRunJoinRows(nodes)).toBeLessThanOrEqual(limit * 4)
+
+      // Zero external/temp disk sorts.
+      const sortNodes = nodes.filter(
+        (n) =>
+          n["Node Type"] === "Sort" || n["Node Type"] === "Incremental Sort",
+      )
+      expect(
+        sortNodes.some((n) =>
+          (n["Sort Method"] ?? "").toLowerCase().includes("external"),
+        ),
+      ).toBe(false)
+      expect(nodes.some((n) => (n["Temp Written Blocks"] ?? 0) > 0)).toBe(false)
+    }
+  })
+
   it("short-circuits error-only histories via composite index without scanning error pings", async () => {
     const nodes = await explainCommitHistory("gh-ch-perf-err", "30d", 20)
+    const commitScans = nodes.filter(
+      (n) => n["Relation Name"] === "mon_github_commit",
+    )
+    expect(commitScans.length).toBeGreaterThan(0)
+    expect(
+      commitScans.every(
+        (n) =>
+          (n["Node Type"] === "Index Scan" ||
+            n["Node Type"] === "Index Only Scan") &&
+          n["Index Name"] === "github_commit_key_latest_timestamp_idx",
+      ),
+    ).toBe(true)
+    expect(
+      commitScans.reduce(
+        (sum, n) => sum + n["Actual Rows"] * n["Actual Loops"],
+        0,
+      ),
+    ).toBe(0)
+
     const pingScans = nodes.filter(
       (n) => n["Relation Name"] === "mon_github_ping",
     )
@@ -1434,5 +1660,95 @@ describe("getGithubCommitHistory bounded query semantics and plans", () => {
       0,
     )
     expect(totalPingRows).toBe(0)
+  })
+
+  it("migration 0006 backfill populates mon_github_commit with MAX(timestamp), ignores NULL commit_hash, and is idempotent", async () => {
+    const backfillKey = "gh-backfill-0006"
+    await testDb.db.insert(githubPings).values([
+      {
+        key: backfillKey,
+        timestamp: at(90),
+        commitHash: "bf11111",
+        checkRunId: 9101,
+      },
+      {
+        key: backfillKey,
+        timestamp: at(30),
+        commitHash: "bf11111",
+        checkRunId: 9102,
+      },
+      {
+        key: backfillKey,
+        timestamp: at(60),
+        commitHash: "bf11111",
+        checkRunId: 9101,
+      },
+      {
+        key: backfillKey,
+        timestamp: at(45),
+        commitHash: "bf22222",
+        checkRunId: 9101,
+      },
+      {
+        key: backfillKey,
+        timestamp: at(50),
+        commitHash: "bf33333",
+        checkRunId: 9101,
+      },
+      // Error ping with commit_hash IS NULL must be ignored by backfill.
+      {
+        key: backfillKey,
+        timestamp: at(5),
+        error: "GitHub API 503",
+      },
+    ])
+    // Pre-existing newer row for bf33333 must not regress when backfill runs.
+    await testDb.db.insert(githubCommits).values({
+      key: backfillKey,
+      commitHash: "bf33333",
+      latestTimestamp: at(10),
+    })
+
+    const migrationPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../../../packages/db/drizzle/0006_github_commit_summary.sql",
+    )
+    const migrationSql = readFileSync(migrationPath, "utf8")
+    const statements = migrationSql
+      .split("--> statement-breakpoint")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const backfillSql = statements.find((s) =>
+      s.toUpperCase().startsWith("INSERT INTO"),
+    )
+    expect(backfillSql).toBeDefined()
+
+    // Run twice to verify full idempotency.
+    await testDb.db.$client.unsafe(backfillSql!)
+    await testDb.db.$client.unsafe(backfillSql!)
+
+    const rows = await testDb.db
+      .select()
+      .from(githubCommits)
+      .where(eq(githubCommits.key, backfillKey))
+      .orderBy(asc(githubCommits.commitHash))
+
+    expect(rows).toEqual([
+      {
+        key: backfillKey,
+        commitHash: "bf11111",
+        latestTimestamp: at(30),
+      },
+      {
+        key: backfillKey,
+        commitHash: "bf22222",
+        latestTimestamp: at(45),
+      },
+      {
+        key: backfillKey,
+        commitHash: "bf33333",
+        latestTimestamp: at(10),
+      },
+    ])
   })
 })
