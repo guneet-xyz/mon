@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.3](https://github.com/guneet-xyz/mon/compare/v0.12.2...v0.12.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** patch parse5 denial-of-service vulnerability ([#122](https://github.com/guneet-xyz/mon/issues/122)) ([9c33989](https://github.com/guneet-xyz/mon/commit/9c3398949c003dd453fa9cb525d7d14c68b02d8d)), closes [#121](https://github.com/guneet-xyz/mon/issues/121)
+* **docs:** ship the search index in the docs image ([#125](https://github.com/guneet-xyz/mon/issues/125)) ([011ebc9](https://github.com/guneet-xyz/mon/commit/011ebc9c74926d5fe47b53faa210cd6740c9853a)), closes [#124](https://github.com/guneet-xyz/mon/issues/124)
+
 ## [0.12.2](https://github.com/guneet-xyz/mon/compare/v0.12.1...v0.12.2) (2026-12-20)
 
 
