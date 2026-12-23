@@ -10,7 +10,7 @@
 # host tiles to a throwaway agent, and waits until the agent's pings reach the
 # database through the website. Also checks that all images run as non-root,
 # that the agent can ping as non-root without bundling curl or docker, and that
-# docs serves its pages.
+# docs serves its pages and search index.
 # Everything uses generated, throwaway credentials and the host network.
 set -euo pipefail
 
@@ -186,6 +186,8 @@ docker run --detach --name mon-smoke-docs --network host \
 wait_for "docs serves /" 90 curl --fail --silent --show-error "$DOCS_URL/"
 curl --fail --silent --show-error --output /dev/null "$DOCS_URL/docs/configuration" ||
   fail "docs did not serve /docs/configuration"
-echo "ok: docs serves its pages"
+curl --fail --silent --show-error --output /dev/null "$DOCS_URL/_pagefind/pagefind.js" ||
+  fail "docs did not serve its search index (/_pagefind/pagefind.js)"
+echo "ok: docs serves its pages and search index"
 
 echo "All $arch smoke tests passed."
