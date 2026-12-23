@@ -23,7 +23,7 @@ RUN mkdir -p /app/apps/docs/.next/cache \
   && chown -R bun:bun /app
 COPY --from=build --chown=bun:bun /src/apps/docs/.next/standalone /app
 COPY --from=build --chown=bun:bun /src/apps/docs/.next/static /app/apps/docs/.next/static
-# COPY --from=build --chown=bun:bun /src/apps/docs/public /app/apps/docs/public
+COPY --from=build --chown=bun:bun /src/apps/docs/public /app/apps/docs/public
 
 EXPOSE 3000
 WORKDIR /app
