@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.4](https://github.com/guneet-xyz/mon/compare/v0.12.3...v0.12.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* **deps:** patch es-toolkit code injection vulnerability ([#127](https://github.com/guneet-xyz/mon/issues/127)) ([a5c90d7](https://github.com/guneet-xyz/mon/commit/a5c90d7fe10fe6fd28e258addc85cd1833f6e914)), closes [#126](https://github.com/guneet-xyz/mon/issues/126)
+* **deps:** patch semver range-parsing denial of service ([#130](https://github.com/guneet-xyz/mon/issues/130)) ([bb77698](https://github.com/guneet-xyz/mon/commit/bb77698c1b0c2bc593fb49e79741fc8c78914b33)), closes [#129](https://github.com/guneet-xyz/mon/issues/129)
+
 ## [0.12.3](https://github.com/guneet-xyz/mon/compare/v0.12.2...v0.12.3) (2026-12-23)
 
 
