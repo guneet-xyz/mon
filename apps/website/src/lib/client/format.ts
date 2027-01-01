@@ -1,9 +1,11 @@
 // Compact, human-readable values for tiles and the monitor dialog.
 
+// Limits are compared after rounding, so 999.6 ms is "1.0 s", not "1000 ms",
+// and 9.96 s is "10 s", not "10.0 s". formatBytes does the same.
 export function formatLatency(ms: number | null | undefined): string | null {
   if (ms === null || ms === undefined) return null
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(ms < 9_950 ? 1 : 0)} s`
 }
 
 export function formatPercent(value: number | null | undefined): string | null {
@@ -18,11 +20,11 @@ export function formatBytes(bytes: number | null | undefined): string | null {
   if (bytes === null || bytes === undefined) return null
   let value = bytes
   let unit = 0
-  while (value >= 1000 && unit < UNITS.length - 1) {
+  while (Math.round(value) >= 1000 && unit < UNITS.length - 1) {
     value /= 1000
     unit++
   }
-  const digits = value < 10 && unit > 0 ? 1 : 0
+  const digits = value < 9.95 && unit > 0 ? 1 : 0
   return `${value.toFixed(digits)} ${UNITS[unit]}`
 }
 
