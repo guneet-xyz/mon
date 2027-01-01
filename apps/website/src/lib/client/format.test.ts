@@ -16,6 +16,15 @@ describe("format", () => {
     expect(formatLatency(null)).toBeNull()
   })
 
+  it("picks the latency unit and decimals after rounding", () => {
+    expect(formatLatency(999.4)).toBe("999 ms")
+    expect(formatLatency(999.6)).toBe("1.0 s")
+    expect(formatLatency(1000)).toBe("1.0 s")
+    expect(formatLatency(9_940)).toBe("9.9 s")
+    expect(formatLatency(9_960)).toBe("10 s")
+    expect(formatLatency(10_000)).toBe("10 s")
+  })
+
   it("formats percentages", () => {
     expect(formatPercent(3.4)).toBe("3%")
     expect(formatPercent(0.42)).toBe("0.4%")
@@ -28,6 +37,16 @@ describe("format", () => {
     expect(formatBytes(250_000_000)).toBe("250 MB")
     expect(formatBytes(1_234_000_000)).toBe("1.2 GB")
     expect(formatBytes(null)).toBeNull()
+  })
+
+  it("picks the byte unit and decimals after rounding", () => {
+    expect(formatBytes(999)).toBe("999 B")
+    expect(formatBytes(1000)).toBe("1.0 KB")
+    expect(formatBytes(999_400_000)).toBe("999 MB")
+    expect(formatBytes(999_700_000)).toBe("1.0 GB")
+    expect(formatBytes(9_940_000_000)).toBe("9.9 GB")
+    expect(formatBytes(9_970_000_000)).toBe("10 GB")
+    expect(formatBytes(999_700_000_000_000)).toBe("1000 TB")
   })
 
   it("never rounds failures up to 100% uptime", () => {
