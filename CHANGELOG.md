@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.5](https://github.com/guneet-xyz/mon/compare/v0.12.4...v0.12.5) (2027-01-01)
+
+
+### Bug Fixes
+
+* **website:** pick units after rounding sizes and latencies ([#134](https://github.com/guneet-xyz/mon/issues/134)) ([715cbed](https://github.com/guneet-xyz/mon/commit/715cbedab65144a4ce09a05e1ec9932b030cd2e2)), closes [#133](https://github.com/guneet-xyz/mon/issues/133)
+
 ## [0.12.4](https://github.com/guneet-xyz/mon/compare/v0.12.3...v0.12.4) (2026-12-26)
 
 
